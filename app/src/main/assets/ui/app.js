@@ -302,10 +302,15 @@ const sp = {
     return rows.filter((x) => x && /^spotify:track:/.test(x.uri)).map((x) => ({ name: x.title, uri: x.uri, duration_ms: x.duration || 0,
       artists: (x.subtitle || '').split(', ').filter(Boolean).map((a) => ({ name: a })), album: null }));
   },
+  // this phone among your Spotify devices (never your PC or another device)
   async device() {
     const devs = ((await sp.api('GET', '/me/player/devices')) || {}).devices || [];
-    const ok = devs.filter((d) => !d.is_restricted);
-    return ok.find((d) => d.is_active) || ok.find((d) => d.type === 'Smartphone') || ok[0] || null;
+    const phones = devs.filter((d) => !d.is_restricted && d.type === 'Smartphone');
+    let names = [];
+    try { names = JSON.parse(native.phoneNames()).map((n) => String(n).toLowerCase()); } catch (e) {}
+    const mine = phones.find((d) => names.includes(String(d.name).toLowerCase()))
+      || phones.find((d) => names.some((n) => n && String(d.name).toLowerCase().includes(n)));
+    return mine || (phones.length === 1 ? phones[0] : null);
   },
 };
 
@@ -349,7 +354,7 @@ async function showSpotify(fresh) {
 function drawSpotify() {
   const c = spCache, pls = ((c.pl || {}).items || []).filter(Boolean);
   const items = [];
-  if (spOffline) items.push({ kind: 'note', text: '> OFFLINE // saved library. Tapping a song or PLAY ALL opens it in the Spotify app, where your downloaded songs play without internet.' });
+  if (spOffline) items.push({ kind: 'note', text: '> OFFLINE // saved library. Tap a song or PLAY ALL: your downloaded songs play through Spotify without internet.' });
   items.push({ kind: 'header', text: `MY_PLAYLISTS [${pls.length + 1}]` });
   plInfo.liked = { name: 'Liked Songs', img: LIKED_IMG, total: c.liked, owner: 'YOU' };
   items.push({ kind: 'item', title: 'Liked Songs', sub: `${c.liked} TRACKS // YOU`, img: LIKED_IMG, target: 'view:liked' });
@@ -396,7 +401,7 @@ async function showPlaylist(fresh) {
     if (libView !== uri) return;
     if (offlineErr(e)) {
       if (c) return drawPlaylist(uri, head, c, true);
-      render(head.concat([{ kind: 'header', text: 'OFFLINE' }, { kind: 'note', text: 'This playlist\'s song list wasn\'t saved yet (open it once while online). Press PLAY ALL to play it in the Spotify app: downloaded songs play without internet.' }]));
+      render(head.concat([{ kind: 'header', text: 'OFFLINE' }, { kind: 'note', text: 'This playlist\'s song list wasn\'t saved yet (open it once while online). Press PLAY ALL: downloaded songs play through Spotify without internet.' }]));
       return;
     }
     const note = e.code === 403 ? `Spotify only shows the song list for playlists you made. This one is by ${info.owner || 'someone else'}, so press PLAY ALL to play it.`
@@ -406,7 +411,7 @@ async function showPlaylist(fresh) {
 }
 function drawPlaylist(uri, head, c, offline) {
   const items = head.slice(), tracks = c.tracks;
-  if (offline) items.push({ kind: 'note', text: '> OFFLINE // saved song list. Tapping a song or PLAY ALL opens this playlist in the Spotify app, where downloaded songs play without internet.' });
+  if (offline) items.push({ kind: 'note', text: '> OFFLINE // saved song list. Tap a song or PLAY ALL: downloaded songs play through Spotify without internet.' });
   const total = parseInt((plInfo[uri] || {}).total, 10) || 0;
   if (c.embed && total > tracks.length) {
     items.push({ kind: 'header', text: `TRACKS [SHOWING ${tracks.length} OF ${total}]` });
@@ -429,17 +434,42 @@ function playInSpotifyApp(context, track) {
   native && native.open(spotifyAppUri(context, track));
   setStatus('> OFFLINE // opened in Spotify: press play there. Downloaded songs play without internet.');
 }
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Plays inside the Spotify app without opening it: through Spotify's own media controls (needs NOW_PLAYING).
+// Works offline with downloaded songs. Returns false if that isn't possible.
+let spPending = null;
+function playHere(context, track) {
+  if (!native || !native.spotifyPlayHere || !perms.listener) return false;
+  spPending = { context, track };
+  native.spotifyPlayHere(context || '', track || '');
+  setStatus('> Starting Spotify in the background...');
+  return true;
+}
+function cannotPlayHere(context, track, why) {
+  playInSpotifyApp(context, track);
+  setStatus(why === 'listener' || !perms.listener
+    ? '> Opened Spotify. To play without leaving Music Mode, turn on NOW_PLAYING (the yellow note at the top).'
+    : !navigator.onLine ? '> OFFLINE // Spotify only takes song picks from other apps when online (or from its current queue), so it opened: press play there.'
+    : '> Opened Spotify: press play there.');
+}
+handlers.spPlayed = (r) => {
+  const p = spPending; spPending = null;
+  if (r && r.ok) { setStatus(navigator.onLine ? '> PLAYING IN SPOTIFY' : '> PLAYING IN SPOTIFY // OFFLINE'); return; }
+  if (p) cannotPlayHere(p.context, p.track, r && r.why);
+};
 async function spotifyPlay(context, track) {
-  if (!navigator.onLine) return playInSpotifyApp(context, track);
+  if (!navigator.onLine) { if (!playHere(context, track)) cannotPlayHere(context, track); return; }
   if (!sp.scope('user-modify-playback-state')) { setStatus('! Playing from Music Mode needs one more Spotify permission: press CONNECT again, then Agree.'); libView = null; render(recentItems(), { setup: true }); return; }
   setStatus('> Starting playback...');
   try {
-    const dev = await sp.device();
+    let dev = await sp.device();
     if (!dev) {
-      native && native.open('spotify:');
-      setStatus('> Opening Spotify... tap the song again in a few seconds.');
-      return;
+      // Spotify isn't running: start it in the background (no app switch) and wait for it to show up
+      setStatus('> Waking Spotify in the background...');
+      native && native.spotifyWake && native.spotifyWake();
+      for (let i = 0; i < 12 && !dev; i++) { await sleep(700); dev = await sp.device(); }
     }
+    if (!dev) { if (!playHere(context, track)) cannotPlayHere(context, track); return; }
     const body = {};
     if (context === 'liked') {
       const uris = (await sp.playlistTracks('liked')).tracks.map((t) => t.uri).slice(0, 300);
@@ -450,7 +480,8 @@ async function spotifyPlay(context, track) {
     await sp.api('PUT', '/me/player/play' + (dev.is_active ? '' : '?device_id=' + dev.id), body);
     setStatus('> PLAYING ON ' + String(dev.name || '').toUpperCase());
   } catch (e) {
-    if (offlineErr(e)) return playInSpotifyApp(context, track);
+    if (offlineErr(e) || /premium/i.test(e.message)) { if (playHere(context, track)) return; }
+    if (offlineErr(e)) return cannotPlayHere(context, track);
     setStatus(/premium/i.test(e.message) ? '! Spotify only lets apps start playback for Premium accounts.' : '! Spotify: ' + e.message);
   }
 }

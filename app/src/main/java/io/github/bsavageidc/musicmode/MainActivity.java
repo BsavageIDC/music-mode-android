@@ -355,6 +355,119 @@ public class MainActivity extends Activity {
         ui.postDelayed(this::pushNow, 250);
     }
 
+    // ------------------------------------------------------------------ Spotify without leaving Music Mode
+    static final String SPOTIFY_PKG = "com.spotify.music";
+
+    /** Starts Spotify in the background (like pressing play on headphones), so it can be played from here. */
+    void wakeSpotify() {
+        long t = android.os.SystemClock.uptimeMillis();
+        for (int a : new int[] { android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.ACTION_UP }) {
+            Intent i = new Intent(Intent.ACTION_MEDIA_BUTTON).setPackage(SPOTIFY_PKG)
+                    .putExtra(Intent.EXTRA_KEY_EVENT, new android.view.KeyEvent(t, t, a, android.view.KeyEvent.KEYCODE_MEDIA_PLAY, 0));
+            sendBroadcast(i);
+        }
+    }
+
+    /** Spotify's own media session (needs NOW_PLAYING / notification access). */
+    MediaController spotifyController() {
+        if (!listenerAllowed()) return null;
+        try {
+            MediaSessionManager m = (MediaSessionManager) getSystemService(MEDIA_SESSION_SERVICE);
+            for (MediaController c : m.getActiveSessions(new ComponentName(this, NowPlayingService.class))) {
+                if (SPOTIFY_PKG.equals(c.getPackageName())) return c;
+            }
+        } catch (SecurityException ignored) { }
+        return null;
+    }
+
+    boolean online() {
+        android.net.ConnectivityManager cm = (android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+        android.net.NetworkCapabilities nc = cm.getNetworkCapabilities(cm.getActiveNetwork());
+        return nc != null && nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+    }
+
+    /** What Spotify is on right now, to tell whether a play request did anything. */
+    static String nowId(MediaController c) {
+        android.media.MediaMetadata m = c.getMetadata();
+        String d = m == null ? "" : String.valueOf(m.getDescription().getMediaId()) + "|" + m.getDescription().getTitle();
+        PlaybackState s = c.getPlaybackState();
+        return d + "|" + (s == null ? 0 : s.getActiveQueueItemId());
+    }
+
+    /** Waits up to 4 s for Spotify to be playing something new (or to start playing at all). */
+    static boolean startedNew(MediaController c, String before) throws InterruptedException {
+        for (int n = 0; n < 16; n++) {
+            Thread.sleep(250);
+            PlaybackState s = c.getPlaybackState();
+            int st = s == null ? 0 : s.getState();
+            boolean going = st == PlaybackState.STATE_PLAYING || st == PlaybackState.STATE_BUFFERING || st == PlaybackState.STATE_CONNECTING;
+            if (going && (n >= 3 || !nowId(c).equals(before))) return true;
+        }
+        return false;
+    }
+
+    /** Plays the song with this Spotify id if it is in Spotify's current queue. */
+    static boolean jumpTo(MediaController c, String id) {
+        List<android.media.session.MediaSession.QueueItem> q = c.getQueue();
+        if (q == null || id.isEmpty()) return false;
+        for (android.media.session.MediaSession.QueueItem it : q) {
+            String mid = it.getDescription().getMediaId();
+            if (mid != null && mid.contains(id)) {
+                c.getTransportControls().skipToQueueItem(it.getQueueId());
+                c.getTransportControls().play();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Plays a playlist (or Liked Songs) and optionally one song in it, inside the Spotify app but without opening it.
+     * Works offline with downloaded songs. Reports back with a "spPlayed" event: {ok, why}.
+     */
+    void spotifyPlayHere(String context, String track) {
+        pool.execute(() -> {
+            JSONObject r = new JSONObject();
+            try {
+                if (!listenerAllowed()) { r.put("ok", false); r.put("why", "listener"); emit("spPlayed", r); return; }
+                MediaController c = spotifyController();
+                if (c == null) {
+                    wakeSpotify();
+                    for (int n = 0; n < 40 && c == null; n++) { Thread.sleep(250); c = spotifyController(); }
+                }
+                if (c == null) { r.put("ok", false); r.put("why", "nosession"); emit("spPlayed", r); return; }
+                String uri = context != null && !context.isEmpty() ? context : track;
+                if ("liked".equals(uri)) uri = "spotify:collection:tracks";
+                boolean hasTrack = track != null && !track.isEmpty();
+                String id = hasTrack ? track.substring(track.lastIndexOf(':') + 1) : "";
+                String before = nowId(c);
+                // Song already in Spotify's queue: jump to it (Spotify takes this even offline)
+                String how = null;
+                if (hasTrack && !track.equals(uri) && jumpTo(c, id) && startedNew(c, before)) how = "queue";
+                // Spotify ignores "play this" from other apps while it is offline: then it has to be opened
+                if (how == null && online()) {
+                    c.getTransportControls().playFromUri(Uri.parse(uri), new Bundle());
+                    if (startedNew(c, before)) how = "uri";
+                }
+                Log.i(TAG, "spotify play here: " + how);
+                if (how == null) { r.put("ok", false); r.put("why", "ignored"); emit("spPlayed", r); return; }
+                r.put("how", how);
+                // a song inside the playlist: jump to it once Spotify has loaded the playlist
+                if (hasTrack && !track.equals(uri) && !"queue".equals(how) && !"track".equals(how)) {
+                    boolean jumped = false;
+                    for (int n = 0; n < 24 && !jumped; n++) { Thread.sleep(250); jumped = jumpTo(c, id); }
+                    r.put("jumped", jumped);
+                }
+                r.put("ok", true);
+            } catch (Exception e) {
+                Log.w(TAG, "spotify play", e);
+                try { r.put("ok", false); r.put("why", String.valueOf(e.getMessage())); } catch (JSONException ignored) { }
+            }
+            emit("spPlayed", r);
+            ui.postDelayed(this::pushNow, 600);
+        });
+    }
+
     // ------------------------------------------------------------------ YouTube player (ads blocked)
     static final String AD_SCRIPT = "(function(){if(window.__mmAds)return;window.__mmAds=true;"
             + "var K=['adPlacements','adSlots','playerAds','adBreakHeartbeatParams'];"
@@ -677,6 +790,25 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface public void openYouTube(String url) { ui.post(() -> openYt(url)); }
+
+        @JavascriptInterface public void spotifyWake() { wakeSpotify(); }
+
+        /** This phone's names, to find it among your Spotify devices. */
+        @JavascriptInterface public String phoneNames() {
+            JSONArray a = new JSONArray();
+            a.put(Build.MODEL);
+            String n = Settings.Global.getString(getContentResolver(), "device_name");
+            if (n != null) a.put(n);
+            return a.toString();
+        }
+
+        @JavascriptInterface public void spotifyPlayHere(String context, String track) {
+            ui.post(() -> {
+                ytCommand("pause");
+                if (LocalPlayerService.instance != null) LocalPlayerService.instance.pauseIfPlaying();
+                MainActivity.this.spotifyPlayHere(context, track);
+            });
+        }
 
         @JavascriptInterface public void open(String url) {
             ui.post(() -> {
