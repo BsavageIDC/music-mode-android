@@ -211,6 +211,8 @@ public class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         pool.shutdownNow();
+        YtAudioService.commander = null;
+        YtAudioService.stop();
         if (yt != null) yt.destroy();
         web.destroy();
         super.onDestroy();
@@ -247,13 +249,34 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** What the now-playing card shows and its buttons control: Music Mode's YouTube player while it plays, else any app, else the LOCAL player. */
+    MediaController currentController() {
+        YtAudioService y = YtAudioService.instance;
+        if (y != null && YtAudioService.playing) return y.controller();
+        MediaController c = bestController();
+        if (c != null && !isYt(c)) {
+            PlaybackState st = c.getPlaybackState();
+            if (st != null && st.getState() == PlaybackState.STATE_PLAYING) return c;
+        }
+        LocalPlayerService l = LocalPlayerService.instance;
+        if (l != null && l.hasTrack()) {
+            PlaybackState st = l.controller().getPlaybackState();
+            if (st != null && st.getState() == PlaybackState.STATE_PLAYING) return l.controller();
+        }
+        if (y != null && ytBox.getVisibility() == View.VISIBLE) return y.controller();
+        if (c != null) return c;
+        return l != null && l.hasTrack() ? l.controller() : null;
+    }
+
+    boolean isYt(MediaController c) {
+        YtAudioService y = YtAudioService.instance;
+        return y != null && c.getSessionToken().equals(y.controller().getSessionToken());
+    }
+
     void pushNow() {
         JSONObject o = new JSONObject();
         try {
-            MediaController c = bestController();
-            if (c == null && LocalPlayerService.instance != null && LocalPlayerService.instance.hasTrack()) {
-                c = LocalPlayerService.instance.controller();
-            }
+            MediaController c = currentController();
             if (c != null) {
                 MediaMetadata md = c.getMetadata();
                 PlaybackState st = c.getPlaybackState();
@@ -281,7 +304,7 @@ public class MainActivity extends Activity {
                 o.put("title", title);
                 o.put("artist", artist == null ? "" : artist);
                 o.put("art", lastArt);
-                o.put("source", source(pkg));
+                o.put("source", isYt(c) ? "YOUTUBE" : source(pkg));
                 o.put("app", pkg);
                 o.put("playing", playing);
                 o.put("pos", Math.max(0, pos) / 1000.0);
@@ -318,8 +341,7 @@ public class MainActivity extends Activity {
     }
 
     void mediaCommand(String cmd) {
-        MediaController c = bestController();
-        if (c == null && LocalPlayerService.instance != null && LocalPlayerService.instance.hasTrack()) c = LocalPlayerService.instance.controller();
+        MediaController c = currentController();
         if (c == null) return;
         MediaController.TransportControls t = c.getTransportControls();
         PlaybackState st = c.getPlaybackState();
@@ -350,6 +372,66 @@ public class MainActivity extends Activity {
             + "if(ad&&v){if(!mut){mut=true;v.muted=true;}v.playbackRate=16;if(isFinite(v.duration)&&v.duration>0)v.currentTime=v.duration;}"
             + "else if(mut&&v){mut=false;v.muted=false;v.playbackRate=1;}},500);})();";
 
+    // Keeps the video playing when the screen turns off or Music Mode goes to the background: the page is told it is
+    // still visible. It also reports what is playing (for the lock screen) and takes play/pause/next/prev from it.
+    static final String BG_SCRIPT = "(function(){if(window.__mmBg)return;window.__mmBg=true;"
+            + "var D=Document.prototype;function f(n,v){try{Object.defineProperty(D,n,{configurable:true,get:function(){return v;}});}catch(e){}}"
+            + "f('hidden',false);f('webkitHidden',false);f('visibilityState','visible');f('webkitVisibilityState','visible');"
+            + "try{D.hasFocus=function(){return true;};}catch(e){}"
+            + "['visibilitychange','webkitvisibilitychange','pagehide','freeze'].forEach(function(n){"
+            + "window.addEventListener(n,function(e){e.stopImmediatePropagation();},true);"
+            + "document.addEventListener(n,function(e){e.stopImmediatePropagation();},true);});"
+            + "window.addEventListener('blur',function(e){if(e.target===window)e.stopImmediatePropagation();},true);"
+            + "var H={};var ms=navigator.mediaSession;"
+            + "if(ms&&ms.setActionHandler){var sah=ms.setActionHandler.bind(ms);ms.setActionHandler=function(a,h){H[a]=h;try{return sah(a,h);}catch(e){}};}"
+            + "function vid(){var vs=document.querySelectorAll('video');for(var i=0;i<vs.length;i++){if(vs[i].currentSrc)return vs[i];}return vs[0];}"
+            + "function rep(){try{var v=vid();if(!v||!window.MMYT)return;var m=ms&&ms.metadata;"
+            + "var t=(m&&m.title)||document.title.replace(/ - YouTube( Music)?$/,'');var a=(m&&m.artist)||'';var img='';"
+            + "if(m&&m.artwork&&m.artwork.length){img=m.artwork[m.artwork.length-1].src;}"
+            + "if(!a){var ch=document.querySelector('.slim-owner-channel-name,ytm-slim-owner-renderer .YtmBadgeAndBylineRendererItemByline,.ytm-slim-owner-renderer h3,#owner #channel-name a');if(ch)a=ch.textContent.trim();}"
+            + "var id=new URLSearchParams(location.search).get('v')||(location.pathname.split('/shorts/')[1]||'').slice(0,11);"
+            + "if(!img&&id)img='https://i.ytimg.com/vi/'+id+'/hqdefault.jpg';"
+            + "MMYT.state(JSON.stringify({t:t,a:a,img:img,p:!v.paused&&!v.ended,pos:v.currentTime||0,len:isFinite(v.duration)?v.duration:0}));}catch(e){}}"
+            + "var um='';document.addEventListener('playing',function(e){var v=e.target;if(!v||v.tagName!=='VIDEO'||um===v.currentSrc)return;"
+            + "var p=document.getElementById('movie_player');if(p&&(p.classList.contains('ad-showing')||p.classList.contains('ad-interrupting')))return;"
+            + "um=v.currentSrc;if(v.muted){try{if(p&&p.unMute)p.unMute();}catch(x){}v.muted=false;"
+            + "var b=document.querySelector('.ytm-muted-autoplay-unmute-button,button.ytp-unmute,ytm-muted-autoplay-endpoint-renderer button');if(b)b.click();}},true);"
+            + "['play','playing','pause','ended','loadedmetadata','durationchange','seeked'].forEach(function(n){document.addEventListener(n,rep,true);});"
+            + "setInterval(rep,1000);"
+            + "window.__mmCmd=function(c){var v=vid();"
+            + "if(c==='play'){if(H.play)H.play({action:'play'});else if(v)v.play();}"
+            + "else if(c==='pause'){if(H.pause)H.pause({action:'pause'});else if(v)v.pause();}"
+            + "else if(c==='next'){if(H.nexttrack)H.nexttrack({action:'nexttrack'});else{var p=document.getElementById('movie_player');"
+            + "if(p&&p.nextVideo)p.nextVideo();else{var b=document.querySelector('.next-button,button[aria-label*=Next]');if(b)b.click();}}}"
+            + "else if(c==='prev'){if(H.previoustrack)H.previoustrack({action:'previoustrack'});else if(v)v.currentTime=0;}"
+            + "else if(c.indexOf('seek:')===0&&v){v.currentTime=parseInt(c.substring(5),10)/1000;}"
+            + "setTimeout(rep,300);};})();";
+
+    void injectYt(WebView v) {
+        v.evaluateJavascript(AD_SCRIPT, null);
+        v.evaluateJavascript(BG_SCRIPT, null);
+    }
+
+    /** "play", "pause", "next", "prev" or "seek:ms" for the YouTube player (from the lock screen or Music Mode's buttons). */
+    void ytCommand(String cmd) {
+        if (yt == null || ytBox.getVisibility() != View.VISIBLE) return;
+        yt.evaluateJavascript("window.__mmCmd&&window.__mmCmd(" + JSONObject.quote(cmd) + ")", null);
+    }
+
+    /** The YouTube page reports what it is playing. */
+    class YtBridge {
+        @JavascriptInterface public void state(String json) {
+            ui.post(() -> {
+                if (ytBox.getVisibility() != View.VISIBLE) return;
+                try {
+                    JSONObject o = new JSONObject(json);
+                    YtAudioService.report(MainActivity.this, o.optString("t"), o.optString("a"), o.optString("img"),
+                            o.optBoolean("p"), (long) (o.optDouble("pos", 0) * 1000), (long) (o.optDouble("len", 0) * 1000));
+                } catch (Exception ignored) { }
+            });
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     void buildYtPlayer() {
         ytBox = new LinearLayout(this);
@@ -376,13 +458,17 @@ public class MainActivity extends Activity {
         line.setBackgroundColor(Color.parseColor("#FCEE0A"));
         ytBox.addView(line, new LinearLayout.LayoutParams(-1, dp(1)));
 
-        yt = new WebView(this);
+        yt = new BackgroundWebView(this);
         yt.setBackgroundColor(Color.BLACK);
         WebSettings s = yt.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setAllowFileAccess(false);
+        yt.addJavascriptInterface(new YtBridge(), "MMYT");
+        // keep the player's process at full priority when Music Mode is in the background or the screen is off
+        yt.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+        YtAudioService.commander = cmd -> ui.post(() -> ytCommand(cmd));
         yt.setWebViewClient(new WebViewClient() {
             @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
                 if (AD_HOSTS.matcher(r.getUrl().toString()).find()) {
@@ -397,10 +483,10 @@ public class MainActivity extends Activity {
                 openExternal(r.getUrl().toString());
                 return true;
             }
-            @Override public void onPageStarted(WebView v, String url, Bitmap fav) { v.evaluateJavascript(AD_SCRIPT, null); }
-            @Override public void onPageFinished(WebView v, String url) { v.evaluateJavascript(AD_SCRIPT, null); }
+            @Override public void onPageStarted(WebView v, String url, Bitmap fav) { injectYt(v); }
+            @Override public void onPageFinished(WebView v, String url) { injectYt(v); }
             @Override public void doUpdateVisitedHistory(WebView v, String url, boolean reload) {
-                v.evaluateJavascript(AD_SCRIPT, null);
+                injectYt(v);
                 reportYt(url, v.getTitle());
             }
         });
@@ -417,6 +503,17 @@ public class MainActivity extends Activity {
         });
         ytBox.addView(yt, new LinearLayout.LayoutParams(-1, 0, 1));
         root.addView(ytBox, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    /**
+     * A WebView that keeps believing its window is on screen. Android reports the window as gone when the screen turns
+     * off or Music Mode goes to the background, and the browser engine then pauses the video; this keeps it playing.
+     */
+    static class BackgroundWebView extends WebView {
+        BackgroundWebView(Context c) { super(c); }
+        @Override protected void onWindowVisibilityChanged(int visibility) {
+            super.onWindowVisibilityChanged(View.VISIBLE);
+        }
     }
 
     void hideFull() {
@@ -468,6 +565,7 @@ public class MainActivity extends Activity {
         hideFull();
         yt.loadUrl("about:blank");
         ytBox.setVisibility(View.GONE);
+        YtAudioService.stop();
         emit("ytClosed", new JSONObject());
     }
 
@@ -566,6 +664,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void playLocal(String songsJson, int index) {
             ui.post(() -> {
                 try {
+                    ytCommand("pause");   // one player at a time
                     Intent i = new Intent(MainActivity.this, LocalPlayerService.class);
                     i.setAction(LocalPlayerService.ACTION_QUEUE);
                     LocalPlayerService.pendingQueue = new JSONArray(songsJson);

@@ -65,6 +65,12 @@
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
+        <!-- keeps YouTube / YouTube Music playing with the screen off -->
+        <service
+            android:name=".YtAudioService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
         <service
             android:name=".FloatingButtonService"
             android:exported="false"
