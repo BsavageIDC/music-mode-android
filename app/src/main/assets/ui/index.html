@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>Music Mode</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="bg"></div>
+<div id="shade"></div>
+<div id="grid"></div>
+<div id="scan"></div>
+<i class="br tl"></i><i class="br tr"></i><i class="br bl"></i><i class="br brr"></i>
+
+<header>
+  <div class="brand">
+    <div class="logo">// MUSIC_MODE</div>
+    <div class="sys">SYS.AUDIO <b>▮</b> ONLINE</div>
+  </div>
+  <div class="hdr-btns">
+    <button id="floatBtn" class="pill small" title="Floating music button over other apps and games">FLOAT BTN: OFF</button>
+    <button id="leaveBtn" class="icon red" title="Back to your phone (music keeps playing)">✕</button>
+  </div>
+</header>
+
+<main>
+  <section id="left">
+    <div id="clock">
+      <span class="g c" id="clockC">00:00</span>
+      <span class="g m" id="clockM">00:00</span>
+      <span class="t" id="clockT">00:00</span>
+    </div>
+    <div id="date">--- // --.---.----</div>
+
+    <div id="now" class="card">
+      <div class="stripe"></div>
+      <div id="art"><span>♪</span><img id="artImg" alt=""></div>
+      <div class="info">
+        <div class="row">
+          <span id="srcChip" class="chip">NO_SIGNAL</span>
+          <span id="liveTag"></span>
+        </div>
+        <div id="title">Nothing playing</div>
+        <div id="artist">Play something on Spotify, YouTube or from the LOCAL tab.</div>
+      </div>
+    </div>
+    <button id="enableNow" class="notice hidden">
+      <b>// ENABLE NOW_PLAYING</b>
+      <span>Tap here, then turn on <i>Music Mode</i>. Android calls this "notification access": it lets Music Mode see and control what Spotify or YouTube is playing.</span>
+    </button>
+
+    <div id="bar" class="card">
+      <div class="ctl">
+        <button id="prevBtn" class="ghost">◀◀</button>
+        <button id="playBtn" class="solid">▶</button>
+        <button id="nextBtn" class="ghost">▶▶</button>
+      </div>
+      <div class="prog">
+        <div class="time"><span id="pos">--:--</span><span id="len">--:--</span></div>
+        <div class="track"><div id="fill"></div></div>
+      </div>
+      <div class="vol">
+        <button id="muteBtn" class="volbtn">VOL</button>
+        <input id="vol" type="range" min="0" max="100" value="50">
+      </div>
+    </div>
+
+    <div id="quick">
+      <button class="ql green" data-q="spotify"><b>SPOTIFY</b><small>&gt; LAUNCH_APP</small></button>
+      <button class="ql red" data-q="youtube"><b>YOUTUBE</b><small>&gt; PLAY_HERE // NO_ADS</small></button>
+      <button class="ql magenta" data-q="ytmusic"><b>YT MUSIC</b><small>&gt; PLAY_HERE // NO_ADS</small></button>
+    </div>
+
+    <form id="search" autocomplete="off">
+      <span class="caret">&gt;</span>
+      <input id="q" type="search" placeholder="SEARCH_TRACKS // ARTISTS // VIDEOS" enterkeyhint="search">
+      <div class="where">
+        <button type="button" class="pill green" data-s="spotify">SPOTIFY</button>
+        <button type="button" class="pill red" data-s="youtube">YOUTUBE</button>
+        <button type="button" class="pill magenta" data-s="ytmusic">YT MUSIC</button>
+      </div>
+    </form>
+  </section>
+
+  <section id="lib" class="card">
+    <div class="libhead">
+      <div class="tabs">
+        <button class="tab green" data-tab="spotify">SPOTIFY</button>
+        <button class="tab red" data-tab="youtube">YOUTUBE</button>
+        <button class="tab yellow" data-tab="local">LOCAL</button>
+      </div>
+      <button id="refresh" class="icon" title="Refresh">⟳</button>
+    </div>
+    <div id="setup" class="hidden">
+      <div class="h green">// LINK_SPOTIFY [OPTIONAL]</div>
+      <p>See your playlists and Liked Songs here: open DASHBOARD, create an app (tick <b>Web API</b> and <b>Android</b>), add the Redirect URI <code>musicmode://callback</code>, then paste its Client ID and press CONNECT.</p>
+      <input id="cid" placeholder="CLIENT_ID" autocapitalize="off" spellcheck="false">
+      <div class="btnrow">
+        <button id="connect" class="solid greenbg">CONNECT</button>
+        <button id="dash" class="ghost">DASHBOARD</button>
+      </div>
+      <div id="setupStatus"></div>
+    </div>
+    <div id="list"></div>
+    <div id="status" class="hidden"></div>
+  </section>
+</main>
+
+<footer>
+  <span>AUDIO.SUBSYS // LINK_STABLE // SRC: SPOTIFY + YOUTUBE + LOCAL</span>
+  <span id="ver">V1.0.0 // ANDROID</span>
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,504 @@
+'use strict';
+// Music Mode for Android: the music screen. Native parts (MM.*) live in MainActivity.java.
+const $ = (id) => document.getElementById(id);
+const native = window.MM || null;   // missing when the page is opened in a normal browser for testing
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36';
+const SRC_COLOR = { SPOTIFY: '#00FF9C', YOUTUBE: '#FF003C', LOCAL: '#FCEE0A', MEDIA: '#00F0FF' };
+
+// ------------------------------------------------------------------ helpers
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function fmt(sec) {
+  sec = Math.max(0, Math.floor(sec || 0));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
+}
+function ago(ts) {
+  const d = (Date.now() - ts) / 1000;
+  if (d < 60) return 'JUST NOW';
+  if (d < 3600) return Math.floor(d / 60) + 'M AGO';
+  if (d < 86400) return Math.floor(d / 3600) + 'H AGO';
+  if (d < 30 * 86400) return Math.floor(d / 86400) + 'D AGO';
+  return new Date(ts).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).toUpperCase();
+}
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('mm_' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem('mm_' + k, JSON.stringify(v)); } catch (e) {} },
+};
+// settings that must survive even if the page storage is cleared go to Android's own settings store
+const pref = {
+  get(k) { return native ? native.getPref(k) : (localStorage.getItem('p_' + k) || ''); },
+  set(k, v) { if (native) native.setPref(k, v || ''); else localStorage.setItem('p_' + k, v || ''); },
+};
+
+// web requests go through Android (no browser CORS limits); answers come back as 'http' events
+let httpId = 0;
+const httpWait = {};
+function http(method, url, headers, body) {
+  return new Promise((resolve, reject) => {
+    if (!native) { reject(new Error('Only works inside the app')); return; }
+    const id = 'h' + (++httpId);
+    httpWait[id] = { resolve, reject };
+    native.http(id, method, url, JSON.stringify(headers || {}), body || '');
+  });
+}
+
+// ------------------------------------------------------------------ events from Android
+const handlers = {};
+window.mmEvent = (type, data) => { try { (handlers[type] || (() => {}))(data); } catch (e) { console.error(type, e); } };
+handlers.http = (d) => { const w = httpWait[d.id]; if (w) { delete httpWait[d.id]; w.resolve(d); } };
+
+// ------------------------------------------------------------------ clock with glitch
+function tickClock() {
+  const d = new Date();
+  const t = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  $('clockT').textContent = $('clockC').textContent = $('clockM').textContent = t;
+  $('date').textContent = (d.toLocaleDateString('en-US', { weekday: 'short' }) + ' // ' +
+    d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).replace(/ /g, '.')).toUpperCase();
+}
+setInterval(tickClock, 1000); tickClock();
+setInterval(() => {
+  if (document.hidden || Math.random() > 0.35) return;
+  const r = () => (Math.random() - 0.5) * 16;
+  $('clockC').style.transform = `translate(${r() - 3}px, ${r() / 4}px)`;
+  $('clockM').style.transform = `translate(${r() + 3}px, ${r() / 4}px)`;
+  setTimeout(() => { $('clockC').style.transform = 'translate(-3px,0)'; $('clockM').style.transform = 'translate(3px,0)'; }, 140);
+}, 2200);
+
+// ------------------------------------------------------------------ now playing
+let now = {}, nowAt = 0, volDragging = false;
+handlers.now = (n) => {
+  now = n; nowAt = Date.now();
+  const has = !!n.title;
+  $('enableNow').classList.toggle('hidden', !!n.listener);
+  $('title').textContent = has ? n.title : 'Nothing playing';
+  $('artist').textContent = has ? (n.artist || '') : 'Play something on Spotify, YouTube or from the LOCAL tab.';
+  const col = SRC_COLOR[n.source] || '#00F0FF';
+  $('srcChip').textContent = has ? 'NOW_PLAYING // ' + n.source : 'NO_SIGNAL';
+  $('srcChip').style.background = col;
+  document.querySelector('#now .stripe').style.background = col;
+  $('liveTag').textContent = has ? (n.playing ? '▶ LIVE' : '❚❚ PAUSED') : '';
+  $('liveTag').style.color = n.playing ? '#00FF9C' : '#aaa';
+  const img = $('artImg');
+  if (n.art) { if (img.getAttribute('src') !== n.art) img.src = n.art; img.classList.add('on'); }
+  else { img.classList.remove('on'); img.removeAttribute('src'); }
+  $('playBtn').textContent = n.playing ? '❚❚' : '▶';
+  if (!volDragging && typeof n.volume === 'number') setVolUi(n.volume);
+  $('muteBtn').classList.toggle('muted', !!n.muted);
+  $('muteBtn').textContent = n.muted ? 'VOL ✕' : 'VOL';
+  drawProgress();
+  if (has && n.playing && n.source === 'SPOTIFY') addRecent(n.title, n.artist);
+};
+function drawProgress() {
+  let pos = now.pos || 0;
+  if (now.playing) pos += (Date.now() - nowAt) / 1000;
+  const len = now.len || 0;
+  if (len > 1) pos = Math.min(pos, len);
+  $('pos').textContent = len > 1 ? fmt(pos) : '--:--';
+  $('len').textContent = len > 1 ? fmt(len) : '--:--';
+  $('fill').style.width = (len > 1 ? (pos / len) * 100 : 0) + '%';
+}
+setInterval(drawProgress, 500);
+function setVolUi(v) { const p = Math.round(v * 100); $('vol').value = p; $('vol').style.setProperty('--v', p + '%'); }
+$('vol').addEventListener('input', (e) => { volDragging = true; setVolUi(e.target.value / 100); native && native.setVolume(e.target.value / 100); });
+$('vol').addEventListener('change', () => { volDragging = false; });
+$('muteBtn').onclick = () => native && native.toggleMute();
+$('playBtn').onclick = () => native && native.media('toggle');
+$('nextBtn').onclick = () => native && native.media('next');
+$('prevBtn').onclick = () => native && native.media('prev');
+$('enableNow').onclick = () => native && native.askNowPlaying();
+$('leaveBtn').onclick = () => native && native.leave();
+
+// ------------------------------------------------------------------ floating button (over other apps and games)
+let perms = {};
+function drawPerms() {
+  const on = !!perms.floating;
+  $('floatBtn').textContent = 'FLOAT BTN: ' + (on ? 'ON' : 'OFF');
+  $('floatBtn').classList.toggle('off', !on);
+}
+handlers.perms = (p) => {
+  const hadAudio = perms.audio;
+  perms = p; drawPerms();
+  if (p.audio && !hadAudio && tab === 'local') showLocal(true);
+};
+$('floatBtn').onclick = () => native && native.setFloating(!perms.floating);
+handlers.resume = () => { if (tab === 'local' && localSongs === null) showLocal(); };
+
+// ------------------------------------------------------------------ library panel
+let tab = store.get('tab', 'spotify');
+const list = $('list');
+function setStatus(t) {
+  $('status').textContent = t || '';
+  $('status').classList.toggle('hidden', !t);
+  $('status').classList.toggle('err', /^!/.test(t || ''));
+}
+function render(items, opts) {
+  opts = opts || {};
+  $('setup').classList.toggle('hidden', !opts.setup);
+  list.innerHTML = items.map((it, i) => {
+    switch (it.kind) {
+      case 'header': return `<div class="lh">// ${esc(it.text)}</div>`;
+      case 'note': return `<div class="note">${esc(it.text)}</div>`;
+      case 'buttons': return `<div class="btns">${it.buttons.map((b, j) =>
+        `<button class="${b.style === 'primary' ? 'solid' : 'ghost' + (b.style === 'ghost' ? ' y' : '')}" data-i="${i}" data-b="${j}">${esc(b.text)}</button>`).join('')}</div>`;
+      case 'playlist': return `<div class="plhead"><div class="thumb" style="${it.img ? `background-image:url('${esc(it.img)}')` : ''}">${it.img ? '' : '♪'}</div>
+        <div class="tx"><div class="t1">${esc(it.title)}</div><div class="t2">${esc(it.sub)}</div></div></div>`;
+      default: return `<button class="it${it.wide ? ' wide' : ''}" data-i="${i}"><div class="thumb" style="${it.img ? `background-image:url('${esc(it.img)}')` : ''}">${it.img ? '' : '♪'}</div>
+        <div class="tx"><div class="t1">${esc(it.title)}</div><div class="t2">${esc(it.sub)}</div></div></button>`;
+    }
+  }).join('');
+  list._items = items;
+}
+list.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-i]'); if (!el) return;
+  const it = list._items[+el.dataset.i]; if (!it) return;
+  const target = el.dataset.b != null ? it.buttons[+el.dataset.b].target : it.target;
+  activate(target);
+});
+document.querySelectorAll('.tab').forEach((b) => b.addEventListener('click', () => {
+  if (b.dataset.tab === 'spotify' && tab === 'spotify') libView = null;
+  setStatus(''); openTab(b.dataset.tab);
+}));
+$('refresh').onclick = () => openTab(tab, true);
+function openTab(t, fresh) {
+  tab = t; store.set('tab', t);
+  document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('on', b.dataset.tab === t));
+  list.scrollTop = 0;
+  if (t === 'local') showLocal(fresh);
+  else if (t === 'youtube') showYouTube();
+  else showSpotify(fresh);
+}
+
+// ------------------------------------------------------------------ LOCAL: music files on the phone
+let localSongs = null, localShown = [];
+handlers.local = (songs) => { localSongs = songs; if (tab === 'local') drawLocal(); };
+function showLocal(fresh) {
+  if (!perms.audio) {
+    render([{ kind: 'header', text: 'MY_MUSIC' },
+      { kind: 'note', text: 'Music Mode needs permission to see the music files on your phone.' },
+      { kind: 'buttons', buttons: [{ text: 'ALLOW MUSIC ACCESS', target: 'ask-audio', style: 'primary' }] }]);
+    return;
+  }
+  if (localSongs && !fresh) { drawLocal(); return; }
+  render([{ kind: 'header', text: 'MY_MUSIC' }, { kind: 'note', text: '> Looking for songs on your phone...' }]);
+  native && native.loadLocal();
+}
+function drawLocal() {
+  const songs = localSongs || [];
+  localShown = songs;
+  const items = [];
+  if (songs.length) items.push({ kind: 'buttons', buttons: [{ text: 'PLAY ALL', target: 'local-all', style: 'primary' }, { text: 'SHUFFLE', target: 'local-shuffle', style: 'ghost' }] });
+  items.push({ kind: 'header', text: `MY_MUSIC [${songs.length}]` });
+  if (!songs.length) items.push({ kind: 'note', text: 'No songs found. Put MP3, M4A, FLAC, OGG or WAV files on your phone (Music or Download folder), then press refresh.' });
+  songs.forEach((s, i) => items.push({ kind: 'item', title: s.title, sub: `${s.artist || 'UNKNOWN ARTIST'} // ${fmt(s.length)}`, target: 'local:' + i }));
+  render(items);
+}
+function playLocal(songs, index) { setStatus(''); native && native.playLocal(JSON.stringify(songs), index); }
+
+// ------------------------------------------------------------------ YOUTUBE: videos played in Music Mode
+let ytHist = store.get('ytHist', []);
+function cleanTitle(t) { return String(t || '').replace(/^\(\d+\)\s*/, '').replace(/\s*-\s*YouTube( Music)?$/, '').trim(); }
+handlers.ytPlayed = (d) => {
+  const m = /(?:[?&]v=|\/shorts\/|youtu\.be\/)([\w-]{11})/.exec(d.url || '');
+  const title = cleanTitle(d.title);
+  if (!m || !title || /^(YouTube|YouTube Music)$/i.test(title)) return;
+  ytHist = ytHist.filter((v) => v.id !== m[1]);
+  ytHist.unshift({ id: m[1], title, url: d.url, at: Date.now(), music: /music\.youtube/.test(d.url) });
+  ytHist = ytHist.slice(0, 60);
+  store.set('ytHist', ytHist);
+  if (tab === 'youtube') showYouTube();
+};
+handlers.ytClosed = () => { if (tab === 'youtube') showYouTube(); };
+function showYouTube() {
+  const items = [{ kind: 'header', text: `PLAYED_HERE [${ytHist.length}]` }];
+  if (!ytHist.length) items.push({ kind: 'note', text: 'Videos and songs you play in Music Mode\'s ad-free player show up here. Tap YOUTUBE or YT MUSIC to start, or search below.' });
+  ytHist.forEach((v) => items.push({ kind: 'item', wide: true, title: v.title, sub: `${ago(v.at)} // ${v.music ? 'YT MUSIC' : 'YOUTUBE'}`,
+    img: `https://i.ytimg.com/vi/${v.id}/mqdefault.jpg`, target: v.url }));
+  render(items);
+}
+
+// ------------------------------------------------------------------ SPOTIFY
+let recent = store.get('recent', []);
+function addRecent(title, artist) {
+  if (!title || (recent[0] && recent[0].title === title && recent[0].artist === artist)) return;
+  recent.unshift({ title, artist, at: Date.now() });
+  recent = recent.slice(0, 50);
+  store.set('recent', recent);
+  if (tab === 'spotify' && !sp.linked()) showSpotify();
+}
+function recentItems() {
+  const items = [{ kind: 'header', text: 'RECENTLY_PLAYED' }];
+  if (!recent.length) items.push({ kind: 'note', text: perms.listener ? 'Songs you play on Spotify will show up here.'
+    : 'Songs you play on Spotify show up here once NOW_PLAYING is enabled (see the yellow note).' });
+  recent.forEach((r) => items.push({ kind: 'item', title: r.title, sub: r.artist ? `${r.artist} // ${ago(r.at)}` : ago(r.at),
+    target: 'spotify:search:' + encodeURIComponent(`${r.title} ${r.artist || ''}`) }));
+  return items;
+}
+
+const REDIRECT = 'musicmode://callback';
+const SCOPES = 'playlist-read-private playlist-read-collaborative user-read-recently-played user-library-read user-modify-playback-state user-read-playback-state';
+const LIKED_IMG = 'https://misc.scdn.co/liked-songs/liked-songs-300.png';
+class SpotifyError extends Error { constructor(msg, code) { super(msg); this.code = code || 0; } }
+const sp = {
+  token: null, exp: 0,
+  linked() { return !!(pref.get('spRefresh') && pref.get('spClientId')); },
+  scope(n) { return (pref.get('spScope') || '').split(' ').includes(n); },
+  errText(r) {
+    try { const j = JSON.parse(r.body); const e = j.error; if (e && typeof e === 'object') return (e.message || '') + (e.reason ? ` [${e.reason}]` : ''); return j.error_description || String(e); }
+    catch (x) { return r.status ? 'HTTP ' + r.status : String(r.body || 'no connection'); }
+  },
+  async postToken(form) {
+    const body = Object.keys(form).map((k) => encodeURIComponent(k) + '=' + encodeURIComponent(form[k])).join('&');
+    const r = await http('POST', 'https://accounts.spotify.com/api/token', { 'Content-Type': 'application/x-www-form-urlencoded' }, body);
+    if (r.status !== 200) throw new SpotifyError(sp.errText(r), r.status);
+    const j = JSON.parse(r.body);
+    sp.token = j.access_token; sp.exp = Date.now() + ((j.expires_in || 3600) - 60) * 1000;
+    if (j.refresh_token) pref.set('spRefresh', j.refresh_token);
+    if (j.scope) pref.set('spScope', j.scope);
+  },
+  async getToken() {
+    if (sp.token && Date.now() < sp.exp) return sp.token;
+    if (!sp.linked()) throw new SpotifyError('Spotify is not linked.');
+    await sp.postToken({ grant_type: 'refresh_token', refresh_token: pref.get('spRefresh'), client_id: pref.get('spClientId') });
+    return sp.token;
+  },
+  async api(method, path, body) {
+    const url = path.startsWith('http') ? path : 'https://api.spotify.com/v1' + path;
+    const r = await http(method, url, { Authorization: 'Bearer ' + await sp.getToken(), 'Content-Type': 'application/json' },
+      body ? JSON.stringify(body) : '');
+    if (r.status >= 400 || r.status === 0) throw new SpotifyError(sp.errText(r), r.status);
+    return r.body ? JSON.parse(r.body) : null;
+  },
+  async playlistTracks(uri) {
+    if (uri === 'liked') {
+      let out = [], page = await sp.api('GET', '/me/tracks?limit=50');
+      const total = page.total;
+      while (page) {
+        (page.items || []).forEach((it) => { if (it && it.track && it.track.uri && !it.track.is_local) out.push(it.track); });
+        page = page.next && out.length < 500 ? await sp.api('GET', page.next) : null;
+      }
+      return { tracks: out, total, embed: false };
+    }
+    const pid = uri.split(':').pop();
+    let page;
+    try {
+      try { page = await sp.api('GET', `/playlists/${pid}/items?limit=100`); }
+      catch (e) { page = await sp.api('GET', `/playlists/${pid}/tracks?limit=100`); }
+    } catch (e) {
+      if (e.code !== 403) throw e;
+      return { tracks: await sp.embedTracks(pid), total: null, embed: true };   // playlists by other people
+    }
+    const out = [];
+    while (page) {
+      (page.items || []).forEach((it) => { const t = it && (it.track || it.item); if (t && t.uri && !t.is_local) out.push(t); });
+      page = page.next && out.length < 300 ? await sp.api('GET', page.next) : null;
+    }
+    return { tracks: out, total: null, embed: false };
+  },
+  async embedTracks(pid) {
+    const r = await http('GET', `https://open.spotify.com/embed/playlist/${pid}`, { 'User-Agent': UA });
+    const m = /<script id="__NEXT_DATA__" type="application\/json">([\s\S]*?)<\/script>/.exec(r.body || '');
+    if (!m) throw new SpotifyError('Spotify embed page changed; song list unavailable.');
+    const rows = JSON.parse(m[1]).props.pageProps.state.data.entity.trackList || [];
+    return rows.filter((x) => x && /^spotify:track:/.test(x.uri)).map((x) => ({ name: x.title, uri: x.uri, duration_ms: x.duration || 0,
+      artists: (x.subtitle || '').split(', ').filter(Boolean).map((a) => ({ name: a })), album: null }));
+  },
+  async device() {
+    const devs = ((await sp.api('GET', '/me/player/devices')) || {}).devices || [];
+    const ok = devs.filter((d) => !d.is_restricted);
+    return ok.find((d) => d.is_active) || ok.find((d) => d.type === 'Smartphone') || ok[0] || null;
+  },
+};
+
+let libView = null, spCache = null, spCacheAt = 0;
+const plInfo = {}, plCache = {};
+async function showSpotify(fresh) {
+  if (!sp.linked()) { render(recentItems(), { setup: true }); return; }
+  if (libView) return showPlaylist(fresh);
+  if (!fresh && spCache && Date.now() - spCacheAt < 90000) return drawSpotify();
+  if (!spCache) render([{ kind: 'note', text: '> Loading your Spotify library...' }]);
+  try {
+    const pl = await sp.api('GET', '/me/playlists?limit=50');
+    const rec = await sp.api('GET', '/me/player/recently-played?limit=30');
+    let liked = '?';
+    if (sp.scope('user-library-read')) { try { liked = (await sp.api('GET', '/me/tracks?limit=1')).total; } catch (e) {} }
+    spCache = { pl, rec, liked }; spCacheAt = Date.now();
+    if (tab === 'spotify' && !libView) drawSpotify();
+  } catch (e) {
+    if (tab === 'spotify' && !libView) render([{ kind: 'header', text: 'SPOTIFY_LINK_ERROR' },
+      { kind: 'note', text: `Could not load your Spotify library: ${e.message}. Press DISCONNECT and link again if this keeps happening.` },
+      { kind: 'buttons', buttons: [{ text: 'DISCONNECT', target: 'sp-disconnect', style: 'back' }] }].concat(recentItems()));
+  }
+}
+function drawSpotify() {
+  const c = spCache, pls = ((c.pl || {}).items || []).filter(Boolean);
+  const items = [{ kind: 'header', text: `MY_PLAYLISTS [${pls.length + 1}]` }];
+  plInfo.liked = { name: 'Liked Songs', img: LIKED_IMG, total: c.liked, owner: 'YOU' };
+  items.push({ kind: 'item', title: 'Liked Songs', sub: `${c.liked} TRACKS // YOU`, img: LIKED_IMG, target: 'view:liked' });
+  pls.forEach((p) => {
+    const imgs = p.images || [];
+    const total = (p.tracks || {}).total != null ? p.tracks.total : ((p.items || {}).total != null ? p.items.total : '?');
+    const owner = (p.owner || {}).display_name || '';
+    plInfo[p.uri] = { name: p.name, img: imgs[0] ? imgs[0].url : '', total, owner };
+    items.push({ kind: 'item', title: p.name, sub: `${total} TRACKS // ${owner}`.toUpperCase(), img: imgs.length ? imgs[imgs.length - 1].url : '', target: 'view:' + p.uri });
+  });
+  items.push({ kind: 'header', text: 'RECENTLY_PLAYED' });
+  const seen = new Set();
+  ((c.rec || {}).items || []).forEach((it) => {
+    const t = it && it.track; if (!t || seen.has(t.id)) return; seen.add(t.id);
+    const imgs = (t.album || {}).images || [];
+    items.push({ kind: 'item', title: t.name, sub: `${(t.artists || []).map((a) => a.name).join(', ')} // ${ago(Date.parse(it.played_at))}`,
+      img: imgs.length ? imgs[imgs.length - 1].url : '', target: 'play:|' + t.uri });
+  });
+  if (!seen.size) items.push({ kind: 'note', text: 'Nothing played recently.' });
+  items.push({ kind: 'buttons', buttons: [{ text: 'DISCONNECT SPOTIFY', target: 'sp-disconnect', style: 'back' }] });
+  render(items);
+}
+async function showPlaylist(fresh) {
+  const uri = libView;
+  const info = plInfo[uri] || { name: 'PLAYLIST', img: '', total: '?', owner: '' };
+  const head = [{ kind: 'buttons', buttons: [{ text: '< BACK', target: 'back', style: 'back' }, { text: 'PLAY ALL', target: `play:${uri}|`, style: 'primary' }] },
+    { kind: 'playlist', title: info.name, img: info.img, sub: `${info.total} TRACKS // ${info.owner}`.toUpperCase() }];
+  if (uri === 'liked' && !sp.scope('user-library-read')) {
+    render(head.concat([{ kind: 'header', text: 'PERMISSION_NEEDED' }, { kind: 'note', text: 'Showing your Liked Songs needs one more Spotify permission. Press ENABLE, log in, then press Agree.' },
+      { kind: 'buttons', buttons: [{ text: 'ENABLE LIKED SONGS', target: 'sp-connect', style: 'primary' }] }]));
+    return;
+  }
+  const c = plCache[uri];
+  if (c && !fresh && Date.now() - c.at < 120000) return drawPlaylist(uri, head, c);
+  render(head.concat([{ kind: 'note', text: '> Loading songs...' }]));
+  try {
+    const r = await sp.playlistTracks(uri);
+    if (libView !== uri) return;
+    if (r.total != null) { info.total = r.total; head[1].sub = `${r.total} TRACKS // YOU`; }
+    plCache[uri] = { tracks: r.tracks, embed: r.embed, at: Date.now() };
+    drawPlaylist(uri, head, plCache[uri]);
+  } catch (e) {
+    if (libView !== uri) return;
+    const note = e.code === 403 ? `Spotify only shows the song list for playlists you made. This one is by ${info.owner || 'someone else'}, so press PLAY ALL to play it.`
+      : `Spotify would not send this playlist's songs (${e.message}). Press PLAY ALL to play it.`;
+    render(head.concat([{ kind: 'header', text: 'TRACK_LIST_LOCKED' }, { kind: 'note', text: note }]));
+  }
+}
+function drawPlaylist(uri, head, c) {
+  const items = head.slice(), tracks = c.tracks;
+  const total = parseInt((plInfo[uri] || {}).total, 10) || 0;
+  if (c.embed && total > tracks.length) {
+    items.push({ kind: 'header', text: `TRACKS [SHOWING ${tracks.length} OF ${total}]` });
+    items.push({ kind: 'note', text: `Spotify shows the first ${tracks.length} songs here. PLAY ALL plays all ${total}.` });
+  } else items.push({ kind: 'header', text: `TRACKS [${tracks.length}]` });
+  if (!tracks.length) items.push({ kind: 'note', text: 'No songs in this playlist.' });
+  tracks.forEach((t, n) => {
+    const imgs = ((t.album || {}).images) || [];
+    items.push({ kind: 'item', title: `${String(n + 1).padStart(2, '0')}  ${t.name}`, sub: `${(t.artists || []).map((a) => a.name).join(', ')} // ${fmt((t.duration_ms || 0) / 1000)}`,
+      img: imgs.length ? imgs[imgs.length - 1].url : '', target: `play:${uri}|${t.uri}` });
+  });
+  render(items);
+}
+async function spotifyPlay(context, track) {
+  if (!sp.scope('user-modify-playback-state')) { setStatus('! Playing from Music Mode needs one more Spotify permission: press CONNECT again, then Agree.'); libView = null; render(recentItems(), { setup: true }); return; }
+  setStatus('> Starting playback...');
+  try {
+    const dev = await sp.device();
+    if (!dev) {
+      native && native.open('spotify:');
+      setStatus('> Opening Spotify... tap the song again in a few seconds.');
+      return;
+    }
+    const body = {};
+    if (context === 'liked') {
+      const uris = (await sp.playlistTracks('liked')).tracks.map((t) => t.uri).slice(0, 300);
+      if (!uris.length) throw new SpotifyError('No liked songs to play.');
+      body.uris = uris; if (uris.includes(track)) body.offset = { uri: track };
+    } else if (context) { body.context_uri = context; if (track) body.offset = { uri: track }; }
+    else body.uris = [track];
+    await sp.api('PUT', '/me/player/play' + (dev.is_active ? '' : '?device_id=' + dev.id), body);
+    setStatus('> PLAYING ON ' + String(dev.name || '').toUpperCase());
+  } catch (e) {
+    setStatus(/premium/i.test(e.message) ? '! Spotify only lets apps start playback for Premium accounts.' : '! Spotify: ' + e.message);
+  }
+}
+
+// linking (PKCE: no secret is stored)
+function b64url(bytes) { let s = ''; bytes.forEach((b) => { s += String.fromCharCode(b); }); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+function setupStatus(t) { $('setupStatus').textContent = t || ''; $('setupStatus').style.color = /^!/.test(t || '') ? '#FF003C' : '#00F0FF'; }
+function spConnect() {
+  const cid = ($('cid').value || '').trim() || pref.get('spClientId');
+  if (!/^[0-9a-fA-F]{32}$/.test(cid)) { setupStatus('! Paste the 32-character Client ID from your Spotify app.'); render(recentItems(), { setup: true }); return; }
+  pref.set('spClientId', cid);
+  const verifier = b64url(crypto.getRandomValues(new Uint8Array(48)));
+  const state = b64url(crypto.getRandomValues(new Uint8Array(16)));
+  pref.set('spVerifier', verifier); pref.set('spState', state);
+  const q = new URLSearchParams({ client_id: cid, response_type: 'code', redirect_uri: REDIRECT, code_challenge_method: 'S256',
+    code_challenge: native.sha256(verifier), state, scope: SCOPES, show_dialog: 'true' });
+  native.open('https://accounts.spotify.com/authorize?' + q.toString());
+  setupStatus('> Log in to Spotify in your browser and press Agree. You\'ll come back here.');
+}
+handlers.spotifyCode = async (d) => {
+  if (native) native.takeCallback();   // handled now; don't handle it again on the next start
+  if (!d || (!d.code && !d.error)) return;
+  if (d.state !== pref.get('spState')) { setupStatus('! Login answer did not match. Press CONNECT to try again.'); return; }
+  pref.set('spState', '');
+  if (!d.code) { setupStatus(`! Spotify said: ${d.error || 'no'}. Press CONNECT to try again.`); return; }
+  setupStatus('> Finishing...');
+  try {
+    await sp.postToken({ grant_type: 'authorization_code', code: d.code, redirect_uri: REDIRECT, client_id: pref.get('spClientId'), code_verifier: pref.get('spVerifier') });
+    pref.set('spVerifier', '');
+    setupStatus(''); spCache = null; setStatus('> SPOTIFY LINKED');
+    openTab('spotify', true);
+  } catch (e) { setupStatus('! Could not finish linking: ' + e.message); }
+};
+$('connect').onclick = spConnect;
+$('dash').onclick = () => native && native.open('https://developer.spotify.com/dashboard');
+$('cid').value = pref.get('spClientId');
+
+// ------------------------------------------------------------------ taps on list items
+function activate(t) {
+  if (!t) return;
+  if (t === 'ask-audio') native && native.askAudio();
+  else if (t === 'local-all') playLocal(localShown, 0);
+  else if (t === 'local-shuffle') { const s = localShown.slice(); for (let i = s.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [s[i], s[j]] = [s[j], s[i]]; } playLocal(s, 0); }
+  else if (t.startsWith('local:')) playLocal(localShown, +t.slice(6));
+  else if (t === 'sp-connect') spConnect();
+  else if (t === 'sp-disconnect') { pref.set('spRefresh', ''); pref.set('spScope', ''); sp.token = null; spCache = null; libView = null; showSpotify(); }
+  else if (t === 'back') { libView = null; setStatus(''); showSpotify(); }
+  else if (t.startsWith('view:')) { libView = t.slice(5); setStatus(''); showSpotify(); }
+  else if (t.startsWith('play:')) { const i = t.indexOf('|'); spotifyPlay(t.slice(5, i), t.slice(i + 1)); }
+  else if (t.startsWith('spotify:')) native && native.open(t);
+  else if (/^https:\/\/(www\.|m\.|music\.)?youtube\.com\/|^https:\/\/youtu\.be\//.test(t)) openYt(t);
+  else native && native.open(t);
+}
+function openYt(url) {
+  const m = /(?:[?&]v=|\/shorts\/|youtu\.be\/)([\w-]{11})/.exec(url);
+  if (m && !/music\.youtube/.test(url)) url = 'https://m.youtube.com/watch?v=' + m[1];
+  native && native.openYouTube(url);
+}
+
+// ------------------------------------------------------------------ quick links and search
+document.querySelectorAll('.ql').forEach((b) => b.addEventListener('click', () => {
+  const q = b.dataset.q;
+  if (q === 'spotify') native && native.open('spotify:');
+  else if (q === 'youtube') native && native.openYouTube('https://m.youtube.com');
+  else native && native.openYouTube('https://music.youtube.com');
+}));
+async function search(where) {
+  const q = $('q').value.trim(); if (!q) return;
+  $('q').value = ''; $('q').blur();
+  if (where === 'spotify') native && native.open('spotify:search:' + encodeURIComponent(q));
+  else if (where === 'ytmusic') native && native.openYouTube('https://music.youtube.com/search?q=' + encodeURIComponent(q));
+  else {
+    // play the top result straight away, like on the PC
+    try {
+      const r = await http('GET', 'https://www.youtube.com/results?search_query=' + encodeURIComponent(q), { 'User-Agent': UA, 'Accept-Language': 'en' });
+      const m = /"videoId":"([\w-]{11})"/.exec(r.body || '');
+      native.openYouTube(m ? 'https://m.youtube.com/watch?v=' + m[1] : 'https://m.youtube.com/results?search_query=' + encodeURIComponent(q));
+    } catch (e) { native && native.openYouTube('https://m.youtube.com/results?search_query=' + encodeURIComponent(q)); }
+  }
+}
+$('search').addEventListener('submit', (e) => { e.preventDefault(); search('spotify'); });
+document.querySelectorAll('[data-s]').forEach((b) => b.addEventListener('click', () => search(b.dataset.s)));
+
+// ------------------------------------------------------------------ start
+if (native) { try { perms = JSON.parse(native.perms()); } catch (e) {} }
+drawPerms();
+openTab(tab);
+if (native) { const cb = native.takeCallback(); if (cb) handlers.spotifyCode(JSON.parse(cb)); }
