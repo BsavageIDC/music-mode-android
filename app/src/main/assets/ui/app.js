@@ -309,21 +309,38 @@ const sp = {
   },
 };
 
-let libView = null, spCache = null, spCacheAt = 0;
-const plInfo = {}, plCache = {};
+// Your Spotify library is also saved on the phone, so it still shows (and plays through the Spotify app,
+// which has your downloads) when there's no internet.
+const offlineErr = (e) => !navigator.onLine || (e && (e.code === 0 || /no connection|unable to resolve|failed to connect|timeout|timed out/i.test(e.message || '')));
+const slimTrack = (t) => ({ name: t.name, uri: t.uri, duration_ms: t.duration_ms || 0, artists: (t.artists || []).map((a) => ({ name: a.name })),
+  album: { images: (((t.album || {}).images) || []).slice(-1) } });
+let libView = null, spCache = store.get('spLib', null), spCacheAt = 0;
+const plInfo = {}, plCache = store.get('spPlaylists', {});
+let spOffline = false;
+function savePlaylists() {
+  // keep the 20 playlists opened most recently, so the saved copy stays small
+  const keys = Object.keys(plCache).sort((a, b) => plCache[b].at - plCache[a].at);
+  keys.slice(20).forEach((k) => delete plCache[k]);
+  store.set('spPlaylists', plCache);
+}
 async function showSpotify(fresh) {
   if (!sp.linked()) { render(recentItems(), { setup: true }); return; }
   if (libView) return showPlaylist(fresh);
   if (!fresh && spCache && Date.now() - spCacheAt < 90000) return drawSpotify();
-  if (!spCache) render([{ kind: 'note', text: '> Loading your Spotify library...' }]);
+  if (spCache) drawSpotify(); else render([{ kind: 'note', text: '> Loading your Spotify library...' }]);
   try {
     const pl = await sp.api('GET', '/me/playlists?limit=50');
     const rec = await sp.api('GET', '/me/player/recently-played?limit=30');
     let liked = '?';
     if (sp.scope('user-library-read')) { try { liked = (await sp.api('GET', '/me/tracks?limit=1')).total; } catch (e) {} }
-    spCache = { pl, rec, liked }; spCacheAt = Date.now();
+    const slimPl = { items: ((pl || {}).items || []).filter(Boolean).map((p) => ({ name: p.name, uri: p.uri, images: (p.images || []).slice(0, 1).concat((p.images || []).slice(-1)),
+      tracks: { total: (p.tracks || {}).total != null ? p.tracks.total : ((p.items || {}).total != null ? p.items.total : '?') }, owner: { display_name: (p.owner || {}).display_name || '' } })) };
+    const slimRec = { items: ((rec || {}).items || []).filter((it) => it && it.track).map((it) => ({ played_at: it.played_at, track: Object.assign(slimTrack(it.track), { id: it.track.id }) })) };
+    spCache = { pl: slimPl, rec: slimRec, liked }; spCacheAt = Date.now(); spOffline = false;
+    store.set('spLib', spCache);
     if (tab === 'spotify' && !libView) drawSpotify();
   } catch (e) {
+    if (spCache && offlineErr(e)) { spOffline = true; if (tab === 'spotify' && !libView) drawSpotify(); return; }
     if (tab === 'spotify' && !libView) render([{ kind: 'header', text: 'SPOTIFY_LINK_ERROR' },
       { kind: 'note', text: `Could not load your Spotify library: ${e.message}. Press DISCONNECT and link again if this keeps happening.` },
       { kind: 'buttons', buttons: [{ text: 'DISCONNECT', target: 'sp-disconnect', style: 'back' }] }].concat(recentItems()));
@@ -331,7 +348,9 @@ async function showSpotify(fresh) {
 }
 function drawSpotify() {
   const c = spCache, pls = ((c.pl || {}).items || []).filter(Boolean);
-  const items = [{ kind: 'header', text: `MY_PLAYLISTS [${pls.length + 1}]` }];
+  const items = [];
+  if (spOffline) items.push({ kind: 'note', text: '> OFFLINE // saved library. Tapping a song or PLAY ALL opens it in the Spotify app, where your downloaded songs play without internet.' });
+  items.push({ kind: 'header', text: `MY_PLAYLISTS [${pls.length + 1}]` });
   plInfo.liked = { name: 'Liked Songs', img: LIKED_IMG, total: c.liked, owner: 'YOU' };
   items.push({ kind: 'item', title: 'Liked Songs', sub: `${c.liked} TRACKS // YOU`, img: LIKED_IMG, target: 'view:liked' });
   pls.forEach((p) => {
@@ -365,22 +384,29 @@ async function showPlaylist(fresh) {
   }
   const c = plCache[uri];
   if (c && !fresh && Date.now() - c.at < 120000) return drawPlaylist(uri, head, c);
-  render(head.concat([{ kind: 'note', text: '> Loading songs...' }]));
+  if (c) drawPlaylist(uri, head, c); else render(head.concat([{ kind: 'note', text: '> Loading songs...' }]));
   try {
     const r = await sp.playlistTracks(uri);
     if (libView !== uri) return;
     if (r.total != null) { info.total = r.total; head[1].sub = `${r.total} TRACKS // YOU`; }
-    plCache[uri] = { tracks: r.tracks, embed: r.embed, at: Date.now() };
+    plCache[uri] = { tracks: r.tracks.map(slimTrack), embed: r.embed, at: Date.now() };
+    savePlaylists();
     drawPlaylist(uri, head, plCache[uri]);
   } catch (e) {
     if (libView !== uri) return;
+    if (offlineErr(e)) {
+      if (c) return drawPlaylist(uri, head, c, true);
+      render(head.concat([{ kind: 'header', text: 'OFFLINE' }, { kind: 'note', text: 'This playlist\'s song list wasn\'t saved yet (open it once while online). Press PLAY ALL to play it in the Spotify app: downloaded songs play without internet.' }]));
+      return;
+    }
     const note = e.code === 403 ? `Spotify only shows the song list for playlists you made. This one is by ${info.owner || 'someone else'}, so press PLAY ALL to play it.`
       : `Spotify would not send this playlist's songs (${e.message}). Press PLAY ALL to play it.`;
     render(head.concat([{ kind: 'header', text: 'TRACK_LIST_LOCKED' }, { kind: 'note', text: note }]));
   }
 }
-function drawPlaylist(uri, head, c) {
+function drawPlaylist(uri, head, c, offline) {
   const items = head.slice(), tracks = c.tracks;
+  if (offline) items.push({ kind: 'note', text: '> OFFLINE // saved song list. Tapping a song or PLAY ALL opens this playlist in the Spotify app, where downloaded songs play without internet.' });
   const total = parseInt((plInfo[uri] || {}).total, 10) || 0;
   if (c.embed && total > tracks.length) {
     items.push({ kind: 'header', text: `TRACKS [SHOWING ${tracks.length} OF ${total}]` });
@@ -394,7 +420,17 @@ function drawPlaylist(uri, head, c) {
   });
   render(items);
 }
+// downloads live in playlists (and Liked Songs), so open the playlist; a song on its own opens its page
+function spotifyAppUri(context, track) {
+  if (context === 'liked') return 'spotify:collection:tracks';
+  return context || track || 'spotify:';
+}
+function playInSpotifyApp(context, track) {
+  native && native.open(spotifyAppUri(context, track));
+  setStatus('> OFFLINE // opened in Spotify: press play there. Downloaded songs play without internet.');
+}
 async function spotifyPlay(context, track) {
+  if (!navigator.onLine) return playInSpotifyApp(context, track);
   if (!sp.scope('user-modify-playback-state')) { setStatus('! Playing from Music Mode needs one more Spotify permission: press CONNECT again, then Agree.'); libView = null; render(recentItems(), { setup: true }); return; }
   setStatus('> Starting playback...');
   try {
@@ -414,6 +450,7 @@ async function spotifyPlay(context, track) {
     await sp.api('PUT', '/me/player/play' + (dev.is_active ? '' : '?device_id=' + dev.id), body);
     setStatus('> PLAYING ON ' + String(dev.name || '').toUpperCase());
   } catch (e) {
+    if (offlineErr(e)) return playInSpotifyApp(context, track);
     setStatus(/premium/i.test(e.message) ? '! Spotify only lets apps start playback for Premium accounts.' : '! Spotify: ' + e.message);
   }
 }
@@ -447,6 +484,7 @@ handlers.spotifyCode = async (d) => {
     openTab('spotify', true);
   } catch (e) { setupStatus('! Could not finish linking: ' + e.message); }
 };
+window.addEventListener('online', () => { if (spOffline && tab === 'spotify') { spOffline = false; showSpotify(true); } });
 $('connect').onclick = spConnect;
 $('dash').onclick = () => native && native.open('https://developer.spotify.com/dashboard');
 $('cid').value = pref.get('spClientId');
@@ -459,7 +497,8 @@ function activate(t) {
   else if (t === 'local-shuffle') { const s = localShown.slice(); for (let i = s.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [s[i], s[j]] = [s[j], s[i]]; } playLocal(s, 0); }
   else if (t.startsWith('local:')) playLocal(localShown, +t.slice(6));
   else if (t === 'sp-connect') spConnect();
-  else if (t === 'sp-disconnect') { pref.set('spRefresh', ''); pref.set('spScope', ''); sp.token = null; spCache = null; libView = null; showSpotify(); }
+  else if (t === 'sp-disconnect') { pref.set('spRefresh', ''); pref.set('spScope', ''); sp.token = null; spCache = null; libView = null;
+    store.set('spLib', null); Object.keys(plCache).forEach((k) => delete plCache[k]); store.set('spPlaylists', {}); showSpotify(); }
   else if (t === 'back') { libView = null; setStatus(''); showSpotify(); }
   else if (t.startsWith('view:')) { libView = t.slice(5); setStatus(''); showSpotify(); }
   else if (t.startsWith('play:')) { const i = t.indexOf('|'); spotifyPlay(t.slice(5, i), t.slice(i + 1)); }
