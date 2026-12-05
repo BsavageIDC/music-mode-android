@@ -404,7 +404,7 @@ function drawSpotify() {
 async function showPlaylist(fresh) {
   const uri = libView;
   const info = plInfo[uri] || { name: 'PLAYLIST', img: '', total: '?', owner: '' };
-  const head = [{ kind: 'buttons', buttons: [{ text: '< BACK', target: 'back', style: 'back' }, { text: 'PLAY ALL', target: `play:${uri}|`, style: 'primary' }] },
+  const head = [{ kind: 'buttons', buttons: [{ text: '< BACK', target: 'back', style: 'back' }, { text: 'PLAY ALL', target: `play:${uri}|`, style: 'primary' }, { text: 'SHUFFLE', target: `shuffle:${uri}`, style: 'ghost' }] },
     { kind: 'playlist', title: info.name, img: info.img, sub: `${info.total} TRACKS // ${info.owner}`.toUpperCase() }];
   if (uri === 'liked' && !sp.scope('user-library-read')) {
     render(head.concat([{ kind: 'header', text: 'PERMISSION_NEEDED' }, { kind: 'note', text: 'Showing your Liked Songs needs one more Spotify permission. Press ENABLE, log in, then press Agree.' },
@@ -486,7 +486,7 @@ handlers.spPlayed = (r) => {
   if (r && r.ok) { setStatus(navigator.onLine ? '> PLAYING IN SPOTIFY' : '> PLAYING IN SPOTIFY // NO INTERNET'); return; }
   if (p) cannotPlayHere(p.context, p.track, r && r.why);
 };
-async function spotifyPlay(context, track) {
+async function spotifyPlay(context, track, mode) {
   // OFFLINE MODE still sends this one tiny command when there's internet: Spotify then plays your downloads
   if (!navigator.onLine) { if (!playHere(context, track)) cannotPlayHere(context, track); return; }
   if (!sp.scope('user-modify-playback-state')) { setStatus('! Playing from Music Mode needs one more Spotify permission: press CONNECT again, then Agree.'); libView = null; render(recentItems(), { setup: true }); return; }
@@ -502,12 +502,21 @@ async function spotifyPlay(context, track) {
     if (!dev) { if (!playHere(context, track)) cannotPlayHere(context, track); return; }
     const body = {};
     if (context === 'liked') {
-      const uris = (offMode() && plCache.liked ? plCache.liked.tracks : (await sp.playlistTracks('liked')).tracks).map((t) => t.uri).slice(0, 300);
+      let uris = (offMode() && plCache.liked ? plCache.liked.tracks : (await sp.playlistTracks('liked')).tracks).map((t) => t.uri).slice(0, 300);
       if (!uris.length) throw new SpotifyError('No liked songs to play.');
+      if (mode === 'shuffle') uris = shuffled(uris);
       body.uris = uris; if (uris.includes(track)) body.offset = { uri: track };
-    } else if (context) { body.context_uri = context; if (track) body.offset = { uri: track }; }
+    } else if (context) {
+      body.context_uri = context;
+      if (track) body.offset = { uri: track };
+      else if (mode === 'all') body.offset = { position: 0 };
+      else if (mode === 'shuffle') { const n = parseInt((plInfo[context] || {}).total, 10); if (n > 1) body.offset = { position: Math.floor(Math.random() * n) }; }
+    }
     else body.uris = [track];
     await sp.api('PUT', '/me/player/play' + (dev.is_active ? '' : '?device_id=' + dev.id), body);
+    // SHUFFLE turns Spotify's shuffle on, PLAY ALL turns it off (songs in order)
+    if (mode) { try { await sp.api('PUT', `/me/player/shuffle?state=${mode === 'shuffle'}&device_id=${dev.id}`); } catch (e) {} }
+    if (mode === 'shuffle') { setStatus('> SHUFFLE // PLAYING ON ' + String(dev.name || '').toUpperCase()); return; }
     setStatus('> PLAYING ON ' + String(dev.name || '').toUpperCase());
   } catch (e) {
     const noNet = !navigator.onLine || e.code === 0 || /no connection|unable to resolve|failed to connect|timeout|timed out/i.test(e.message || '');
@@ -556,14 +565,15 @@ function activate(t) {
   if (!t) return;
   if (t === 'ask-audio') native && native.askAudio();
   else if (t === 'local-all') playLocal(localShown, 0);
-  else if (t === 'local-shuffle') { const s = localShown.slice(); for (let i = s.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [s[i], s[j]] = [s[j], s[i]]; } playLocal(s, 0); }
+  else if (t === 'local-shuffle') playLocal(shuffled(localShown), 0);
   else if (t.startsWith('local:')) playLocal(localShown, +t.slice(6));
   else if (t === 'sp-connect') spConnect();
   else if (t === 'sp-disconnect') { pref.set('spRefresh', ''); pref.set('spScope', ''); sp.token = null; spCache = null; libView = null;
     store.set('spLib', null); Object.keys(plCache).forEach((k) => delete plCache[k]); store.set('spPlaylists', {}); showSpotify(); }
   else if (t === 'back') { libView = null; setStatus(''); showSpotify(); }
   else if (t.startsWith('view:')) { libView = t.slice(5); setStatus(''); showSpotify(); }
-  else if (t.startsWith('play:')) { const i = t.indexOf('|'); spotifyPlay(t.slice(5, i), t.slice(i + 1)); }
+  else if (t.startsWith('play:')) { const i = t.indexOf('|'); const tr = t.slice(i + 1); spotifyPlay(t.slice(5, i), tr, tr ? undefined : 'all'); }
+  else if (t.startsWith('shuffle:')) spotifyShuffle(t.slice(8));
   else if (t.startsWith('find:')) { const i = t.indexOf('|'); const ti = t.slice(5, i), ar = t.slice(i + 1); spotifySearch(`${ti} ${ar}`, ti, ar); }
   else if (t.startsWith('spotify:')) native && native.open(t);
   else if (/^https:\/\/(www\.|m\.|music\.)?youtube\.com\/|^https:\/\/youtu\.be\//.test(t)) openYt(t);
@@ -573,6 +583,14 @@ function openYt(url) {
   const m = /(?:[?&]v=|\/shorts\/|youtu\.be\/)([\w-]{11})/.exec(url);
   if (m && !/music\.youtube/.test(url)) url = 'https://m.youtube.com/watch?v=' + m[1];
   native && native.openYouTube(url);
+}
+
+// SHUFFLE on a playlist: start on a random song with Spotify's shuffle on
+function shuffled(a) { const s = a.slice(); for (let i = s.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [s[i], s[j]] = [s[j], s[i]]; } return s; }
+function spotifyShuffle(uri) {
+  const tracks = (plCache[uri] || {}).tracks || [];
+  const pick = tracks.length ? tracks[Math.floor(Math.random() * tracks.length)].uri : '';
+  spotifyPlay(uri, pick, 'shuffle');
 }
 
 // ------------------------------------------------------------------ Spotify search, played without leaving Music Mode
