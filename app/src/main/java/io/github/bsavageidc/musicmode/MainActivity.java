@@ -380,12 +380,6 @@ public class MainActivity extends Activity {
         return null;
     }
 
-    boolean online() {
-        android.net.ConnectivityManager cm = (android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
-        android.net.NetworkCapabilities nc = cm.getNetworkCapabilities(cm.getActiveNetwork());
-        return nc != null && nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED);
-    }
-
     /** What Spotify is on right now, to tell whether a play request did anything. */
     static String nowId(MediaController c) {
         android.media.MediaMetadata m = c.getMetadata();
@@ -444,20 +438,11 @@ public class MainActivity extends Activity {
                 // Song already in Spotify's queue: jump to it (Spotify takes this even offline)
                 String how = null;
                 if (hasTrack && !track.equals(uri) && jumpTo(c, id) && startedNew(c, before)) how = "queue";
-                // Spotify ignores "play this" from other apps while it is offline: then it has to be opened
-                if (how == null && online()) {
-                    c.getTransportControls().playFromUri(Uri.parse(uri), new Bundle());
-                    if (startedNew(c, before)) how = "uri";
-                }
+                // Spotify doesn't let other apps start a playlist or song (only play/pause/skip and its own queue):
+                // anything else is played through the Web API, or Spotify has to be opened
                 Log.i(TAG, "spotify play here: " + how);
-                if (how == null) { r.put("ok", false); r.put("why", "ignored"); emit("spPlayed", r); return; }
+                if (how == null) { r.put("ok", false); r.put("why", "notqueued"); emit("spPlayed", r); return; }
                 r.put("how", how);
-                // a song inside the playlist: jump to it once Spotify has loaded the playlist
-                if (hasTrack && !track.equals(uri) && !"queue".equals(how) && !"track".equals(how)) {
-                    boolean jumped = false;
-                    for (int n = 0; n < 24 && !jumped; n++) { Thread.sleep(250); jumped = jumpTo(c, id); }
-                    r.put("jumped", jumped);
-                }
                 r.put("ok", true);
             } catch (Exception e) {
                 Log.w(TAG, "spotify play", e);

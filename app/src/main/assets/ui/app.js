@@ -121,6 +121,21 @@ handlers.perms = (p) => {
   if (p.audio && !hadAudio && tab === 'local') showLocal(true);
 };
 $('floatBtn').onclick = () => native && native.setFloating(!perms.floating);
+function drawOff() {
+  const on = offMode();
+  $('offBtn').textContent = 'OFFLINE: ' + (on ? 'ON' : 'OFF');
+  $('offBtn').classList.toggle('off', !on);
+  document.querySelector('.sys').innerHTML = 'SYS.AUDIO <b>▮</b> ' + (isOffline() ? 'OFFLINE' : 'ONLINE');
+}
+$('offBtn').onclick = () => {
+  pref.set('offMode', offMode() ? '' : '1');
+  drawOff();
+  spOffline = isOffline();
+  setStatus(offMode() ? '> OFFLINE MODE // saved library + your Spotify downloads. Only the play command goes to Spotify.' : '> OFFLINE MODE OFF');
+  if (tab === 'spotify') showSpotify(true);
+};
+window.addEventListener('online', drawOff);
+window.addEventListener('offline', drawOff);
 handlers.resume = () => { if (tab === 'local' && localSongs === null) showLocal(); };
 
 // ------------------------------------------------------------------ library panel
@@ -230,7 +245,7 @@ function recentItems() {
   if (!recent.length) items.push({ kind: 'note', text: perms.listener ? 'Songs you play on Spotify will show up here.'
     : 'Songs you play on Spotify show up here once NOW_PLAYING is enabled (see the yellow note).' });
   recent.forEach((r) => items.push({ kind: 'item', title: r.title, sub: r.artist ? `${r.artist} // ${ago(r.at)}` : ago(r.at),
-    target: 'spotify:search:' + encodeURIComponent(`${r.title} ${r.artist || ''}`) }));
+    target: 'find:' + r.title + '|' + (r.artist || '') }));
   return items;
 }
 
@@ -316,7 +331,10 @@ const sp = {
 
 // Your Spotify library is also saved on the phone, so it still shows (and plays through the Spotify app,
 // which has your downloads) when there's no internet.
-const offlineErr = (e) => !navigator.onLine || (e && (e.code === 0 || /no connection|unable to resolve|failed to connect|timeout|timed out/i.test(e.message || '')));
+// OFFLINE MODE button: use only the saved library and Spotify's downloads, even with internet
+const offMode = () => pref.get('offMode') === '1';
+const isOffline = () => !navigator.onLine || offMode();
+const offlineErr = (e) => isOffline() || (e && (e.code === 0 || /no connection|unable to resolve|failed to connect|timeout|timed out/i.test(e.message || '')));
 const slimTrack = (t) => ({ name: t.name, uri: t.uri, duration_ms: t.duration_ms || 0, artists: (t.artists || []).map((a) => ({ name: a.name })),
   album: { images: (((t.album || {}).images) || []).slice(-1) } });
 let libView = null, spCache = store.get('spLib', null), spCacheAt = 0;
@@ -331,6 +349,12 @@ function savePlaylists() {
 async function showSpotify(fresh) {
   if (!sp.linked()) { render(recentItems(), { setup: true }); return; }
   if (libView) return showPlaylist(fresh);
+  if (offMode()) {
+    spOffline = true;
+    if (spCache) return drawSpotify();
+    render([{ kind: 'header', text: 'OFFLINE_MODE' }, { kind: 'note', text: 'Your Spotify library isn\'t saved on this phone yet. Turn OFFLINE MODE off once while you have internet, then it works offline.' }]);
+    return;
+  }
   if (!fresh && spCache && Date.now() - spCacheAt < 90000) return drawSpotify();
   if (spCache) drawSpotify(); else render([{ kind: 'note', text: '> Loading your Spotify library...' }]);
   try {
@@ -388,6 +412,11 @@ async function showPlaylist(fresh) {
     return;
   }
   const c = plCache[uri];
+  if (offMode()) {
+    if (c) return drawPlaylist(uri, head, c, true);
+    render(head.concat([{ kind: 'header', text: 'OFFLINE' }, { kind: 'note', text: 'This playlist\'s song list wasn\'t saved yet (open it once with OFFLINE MODE off). Press PLAY ALL: downloaded songs play through Spotify.' }]));
+    return;
+  }
   if (c && !fresh && Date.now() - c.at < 120000) return drawPlaylist(uri, head, c);
   if (c) drawPlaylist(uri, head, c); else render(head.concat([{ kind: 'note', text: '> Loading songs...' }]));
   try {
@@ -449,15 +478,16 @@ function cannotPlayHere(context, track, why) {
   playInSpotifyApp(context, track);
   setStatus(why === 'listener' || !perms.listener
     ? '> Opened Spotify. To play without leaving Music Mode, turn on NOW_PLAYING (the yellow note at the top).'
-    : !navigator.onLine ? '> OFFLINE // Spotify only takes song picks from other apps when online (or from its current queue), so it opened: press play there.'
+    : why === 'notqueued' ? '> NO INTERNET // Spotify only lets other apps switch songs in what it already has queued. Press play on this playlist once, come back, and its songs switch right here.'
     : '> Opened Spotify: press play there.');
 }
 handlers.spPlayed = (r) => {
   const p = spPending; spPending = null;
-  if (r && r.ok) { setStatus(navigator.onLine ? '> PLAYING IN SPOTIFY' : '> PLAYING IN SPOTIFY // OFFLINE'); return; }
+  if (r && r.ok) { setStatus(navigator.onLine ? '> PLAYING IN SPOTIFY' : '> PLAYING IN SPOTIFY // NO INTERNET'); return; }
   if (p) cannotPlayHere(p.context, p.track, r && r.why);
 };
 async function spotifyPlay(context, track) {
+  // OFFLINE MODE still sends this one tiny command when there's internet: Spotify then plays your downloads
   if (!navigator.onLine) { if (!playHere(context, track)) cannotPlayHere(context, track); return; }
   if (!sp.scope('user-modify-playback-state')) { setStatus('! Playing from Music Mode needs one more Spotify permission: press CONNECT again, then Agree.'); libView = null; render(recentItems(), { setup: true }); return; }
   setStatus('> Starting playback...');
@@ -472,7 +502,7 @@ async function spotifyPlay(context, track) {
     if (!dev) { if (!playHere(context, track)) cannotPlayHere(context, track); return; }
     const body = {};
     if (context === 'liked') {
-      const uris = (await sp.playlistTracks('liked')).tracks.map((t) => t.uri).slice(0, 300);
+      const uris = (offMode() && plCache.liked ? plCache.liked.tracks : (await sp.playlistTracks('liked')).tracks).map((t) => t.uri).slice(0, 300);
       if (!uris.length) throw new SpotifyError('No liked songs to play.');
       body.uris = uris; if (uris.includes(track)) body.offset = { uri: track };
     } else if (context) { body.context_uri = context; if (track) body.offset = { uri: track }; }
@@ -480,8 +510,9 @@ async function spotifyPlay(context, track) {
     await sp.api('PUT', '/me/player/play' + (dev.is_active ? '' : '?device_id=' + dev.id), body);
     setStatus('> PLAYING ON ' + String(dev.name || '').toUpperCase());
   } catch (e) {
-    if (offlineErr(e) || /premium/i.test(e.message)) { if (playHere(context, track)) return; }
-    if (offlineErr(e)) return cannotPlayHere(context, track);
+    const noNet = !navigator.onLine || e.code === 0 || /no connection|unable to resolve|failed to connect|timeout|timed out/i.test(e.message || '');
+    if (noNet || /premium/i.test(e.message)) { if (playHere(context, track)) return; }
+    if (noNet) return cannotPlayHere(context, track);
     setStatus(/premium/i.test(e.message) ? '! Spotify only lets apps start playback for Premium accounts.' : '! Spotify: ' + e.message);
   }
 }
@@ -515,7 +546,7 @@ handlers.spotifyCode = async (d) => {
     openTab('spotify', true);
   } catch (e) { setupStatus('! Could not finish linking: ' + e.message); }
 };
-window.addEventListener('online', () => { if (spOffline && tab === 'spotify') { spOffline = false; showSpotify(true); } });
+window.addEventListener('online', () => { if (!offMode() && spOffline && tab === 'spotify') { spOffline = false; showSpotify(true); } });
 $('connect').onclick = spConnect;
 $('dash').onclick = () => native && native.open('https://developer.spotify.com/dashboard');
 $('cid').value = pref.get('spClientId');
@@ -533,6 +564,7 @@ function activate(t) {
   else if (t === 'back') { libView = null; setStatus(''); showSpotify(); }
   else if (t.startsWith('view:')) { libView = t.slice(5); setStatus(''); showSpotify(); }
   else if (t.startsWith('play:')) { const i = t.indexOf('|'); spotifyPlay(t.slice(5, i), t.slice(i + 1)); }
+  else if (t.startsWith('find:')) { const i = t.indexOf('|'); const ti = t.slice(5, i), ar = t.slice(i + 1); spotifySearch(`${ti} ${ar}`, ti, ar); }
   else if (t.startsWith('spotify:')) native && native.open(t);
   else if (/^https:\/\/(www\.|m\.|music\.)?youtube\.com\/|^https:\/\/youtu\.be\//.test(t)) openYt(t);
   else native && native.open(t);
@@ -541,6 +573,54 @@ function openYt(url) {
   const m = /(?:[?&]v=|\/shorts\/|youtu\.be\/)([\w-]{11})/.exec(url);
   if (m && !/music\.youtube/.test(url)) url = 'https://m.youtube.com/watch?v=' + m[1];
   native && native.openYouTube(url);
+}
+
+// ------------------------------------------------------------------ Spotify search, played without leaving Music Mode
+// every saved song, with the playlist it's in (so Spotify can play it from its downloads)
+function savedSongs() {
+  const out = [], seen = new Set();
+  Object.keys(plCache).forEach((uri) => (plCache[uri].tracks || []).forEach((t) => { if (!seen.has(t.uri)) { seen.add(t.uri); out.push({ t, context: uri }); } }));
+  ((spCache || {}).rec || {}).items && spCache.rec.items.forEach((it) => { const t = it.track; if (t && !seen.has(t.uri)) { seen.add(t.uri); out.push({ t, context: '' }); } });
+  return out;
+}
+const norm = (x) => String(x || '').toLowerCase().normalize('NFD').replace(/[^a-z0-9 ]/g, ' ').replace(/ +/g, ' ').trim();
+function songItem(t, context) {
+  const imgs = ((t.album || {}).images) || [];
+  return { kind: 'item', title: t.name, sub: `${(t.artists || []).map((a) => a.name).join(', ')} // ${fmt((t.duration_ms || 0) / 1000)}`,
+    img: imgs.length ? imgs[imgs.length - 1].url : '', target: `play:${context || ''}|${t.uri}` };
+}
+function findSaved(q) {
+  const words = norm(q).split(' ').filter(Boolean);
+  return savedSongs().filter(({ t }) => { const h = norm(t.name + ' ' + (t.artists || []).map((a) => a.name).join(' ')); return words.every((w) => h.includes(w)); });
+}
+async function spotifySearch(q, title, artist, noNet) {
+  if (!sp.linked()) { native && native.open('spotify:search:' + encodeURIComponent(q)); return; }
+  if (tab !== 'spotify') openTab('spotify');
+  libView = null;
+  const back = { kind: 'buttons', buttons: [{ text: '< BACK', target: 'back', style: 'back' }] };
+  let found = findSaved(q);
+  if (title) found = found.filter(({ t }) => norm(t.name) === norm(title)).concat(found.filter(({ t }) => norm(t.name) !== norm(title)));
+  if (noNet || isOffline()) {
+    const items = [back, { kind: 'header', text: `SAVED_SONGS [${found.length}]` }];
+    if (!found.length) items.push({ kind: 'note', text: 'No saved song matches. Offline, Music Mode searches the playlists you opened while online.' });
+    found.slice(0, 50).forEach(({ t, context }) => items.push(songItem(t, context)));
+    render(items);
+    if (found.length) spotifyPlay(found[0].context, found[0].t.uri);
+    return;
+  }
+  render([back, { kind: 'note', text: '> Searching Spotify...' }]);
+  try {
+    const r = await sp.api('GET', '/search?type=track&limit=10&q=' + encodeURIComponent(title ? `track:${title} ${artist ? 'artist:' + artist : ''}` : q));
+    const tracks = (((r || {}).tracks || {}).items || []).filter((t) => t && t.uri);
+    const items = [back, { kind: 'header', text: `RESULTS [${tracks.length}]` }];
+    if (!tracks.length) items.push({ kind: 'note', text: 'Nothing found.' });
+    tracks.forEach((t) => items.push(songItem(t, '')));
+    render(items);
+    if (tracks.length) spotifyPlay('', tracks[0].uri);
+  } catch (e) {
+    if (offlineErr(e)) return spotifySearch(q, title, artist, true);
+    render([back, { kind: 'note', text: '! Spotify search: ' + e.message }]);
+  }
 }
 
 // ------------------------------------------------------------------ quick links and search
@@ -553,7 +633,7 @@ document.querySelectorAll('.ql').forEach((b) => b.addEventListener('click', () =
 async function search(where) {
   const q = $('q').value.trim(); if (!q) return;
   $('q').value = ''; $('q').blur();
-  if (where === 'spotify') native && native.open('spotify:search:' + encodeURIComponent(q));
+  if (where === 'spotify') spotifySearch(q);
   else if (where === 'ytmusic') native && native.openYouTube('https://music.youtube.com/search?q=' + encodeURIComponent(q));
   else {
     // play the top result straight away, like on the PC
@@ -570,5 +650,6 @@ document.querySelectorAll('[data-s]').forEach((b) => b.addEventListener('click',
 // ------------------------------------------------------------------ start
 if (native) { try { perms = JSON.parse(native.perms()); } catch (e) {} }
 drawPerms();
+drawOff();
 openTab(tab);
 if (native) { const cb = native.takeCallback(); if (cb) handlers.spotifyCode(JSON.parse(cb)); }

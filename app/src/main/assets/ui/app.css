@@ -25,11 +25,12 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .br.brr { right: 8px; bottom: 8px; border-right-width: 2px; border-bottom-width: 2px; border-color: var(--cyan); }
 
 /* header */
-header { display: flex; align-items: center; justify-content: space-between; padding: 22px var(--pad) 6px; gap: 10px; }
+header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; padding: 22px var(--pad) 6px; gap: 10px; }
 .logo { color: var(--yellow); font-weight: 700; font-size: clamp(17px, 5.4vw, 24px); white-space: nowrap; letter-spacing: 3px; text-shadow: 0 0 12px rgba(252,238,10,.45); }
 .sys { color: var(--cyan); font-family: var(--mono); font-size: 10px; letter-spacing: 2px; margin-top: 2px; }
 .sys b { color: var(--cyan); }
-.hdr-btns { display: flex; gap: 10px; align-items: center; }
+.hdr-btns { display: flex; gap: 10px; align-items: center; margin-left: auto; }
+.hdr-btns .pill.small { white-space: nowrap; }
 .icon { width: 40px; height: 40px; border: 1px solid rgba(0,240,255,.6); color: var(--cyan); background: rgba(0,240,255,.08); font-size: 18px; }
 .icon.red { border-color: rgba(255,0,60,.7); color: #FF3366; background: rgba(255,0,60,.1); }
 
