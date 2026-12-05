@@ -423,7 +423,8 @@ async function showPlaylist(fresh) {
     const r = await sp.playlistTracks(uri);
     if (libView !== uri) return;
     if (r.total != null) { info.total = r.total; head[1].sub = `${r.total} TRACKS // YOU`; }
-    plCache[uri] = { tracks: r.tracks.map(slimTrack), embed: r.embed, at: Date.now() };
+    const oldArt = {}; ((c || {}).tracks || []).forEach((t) => { if (hasArt(t)) oldArt[t.uri] = t.album; });
+    plCache[uri] = { tracks: r.tracks.map(slimTrack).map((t) => (hasArt(t) || !oldArt[t.uri] ? t : Object.assign(t, { album: oldArt[t.uri] }))), embed: r.embed, at: Date.now() };
     savePlaylists();
     drawPlaylist(uri, head, plCache[uri]);
   } catch (e) {
@@ -437,6 +438,39 @@ async function showPlaylist(fresh) {
       : `Spotify would not send this playlist's songs (${e.message}). Press PLAY ALL to play it.`;
     render(head.concat([{ kind: 'header', text: 'TRACK_LIST_LOCKED' }, { kind: 'note', text: note }]));
   }
+}
+// Playlists by other people come without song pictures: get each one from Spotify's public preview (oEmbed),
+// put it in the list as it arrives, and save it with the playlist
+const artBusy = new Set();
+const hasArt = (t) => !!((((t.album || {}).images) || [])[0]);
+function setThumb(trackUri, url) {
+  (list._items || []).forEach((it, i) => {
+    if (!it.target || !it.target.endsWith('|' + trackUri)) return;
+    it.img = url;
+    const th = list.querySelector(`[data-i="${i}"] .thumb`);
+    if (th) { th.style.backgroundImage = `url('${url.replace(/'/g, '%27')}')`; th.textContent = ''; }
+  });
+}
+async function fillArt(uri) {
+  const c = plCache[uri];
+  if (!c || isOffline() || artBusy.has(uri)) return;
+  const need = c.tracks.filter((t) => !hasArt(t));
+  if (!need.length) return;
+  artBusy.add(uri);
+  let i = 0, got = 0;
+  const worker = async () => {
+    while (i < need.length) {
+      const t = need[i++];
+      try {
+        const r = await http('GET', 'https://open.spotify.com/oembed?url=' + encodeURIComponent(t.uri), { 'User-Agent': UA });
+        const url = JSON.parse(r.body || '{}').thumbnail_url;
+        if (url) { t.album = { images: [{ url }] }; setThumb(t.uri, url); if (++got % 25 === 0) savePlaylists(); }
+      } catch (e) {}
+    }
+  };
+  await Promise.all([0, 1, 2, 3, 4, 5].map(worker));
+  artBusy.delete(uri);
+  if (got) savePlaylists();
 }
 function drawPlaylist(uri, head, c, offline) {
   const items = head.slice(), tracks = c.tracks;
@@ -453,6 +487,7 @@ function drawPlaylist(uri, head, c, offline) {
       img: imgs.length ? imgs[imgs.length - 1].url : '', target: `play:${uri}|${t.uri}` });
   });
   render(items);
+  fillArt(uri);
 }
 // downloads live in playlists (and Liked Songs), so open the playlist; a song on its own opens its page
 function spotifyAppUri(context, track) {

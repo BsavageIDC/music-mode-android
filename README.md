@@ -8,7 +8,7 @@
 
 **[⬇ Download the latest Music Mode for Android (APK)](../../releases/latest)**
 
-> **Status: 1.3.2.** Tested on a Samsung Galaxy S20+ (Android 13). Needs Android 8.0 or newer. If something doesn't work on your phone, please [open an issue](../../issues).
+> **Status: 1.3.3.** Tested on a Samsung Galaxy S20+ (Android 13). Needs Android 8.0 or newer. If something doesn't work on your phone, please [open an issue](../../issues).
 
 ---
 
@@ -24,7 +24,7 @@
 
 ## Install
 
-1. On your phone, download **`Music-Mode-Android-1.3.2.apk`** from the [Releases](../../releases/latest) page.
+1. On your phone, download **`Music-Mode-Android-1.3.3.apk`** from the [Releases](../../releases/latest) page.
 2. Open it. Android will ask you to allow installing apps from your browser or Files app: allow it, then tap **Install**.
 3. Open **Music Mode** from your app list.
 
