@@ -523,10 +523,12 @@ public class MainActivity extends Activity {
                 || h.equals("appleid.apple.com"));
     }
 
-    /** Hides TikTok's "Open app" buttons, which only lead out of Music Mode. */
+    /** Hides TikTok's "Open app" buttons, which only lead out of Music Mode, and closes its "get the app" box. */
     static final String TT_SCRIPT = "(function(){if(window.__mmTt)return;window.__mmTt=true;"
             + "setInterval(function(){var es=document.querySelectorAll('a,button');for(var i=0;i<es.length;i++){"
-            + "var t=(es[i].textContent||'').trim().toLowerCase();if(t==='open app'||t==='open tiktok'||t==='get app')es[i].style.display='none';}},1000);})();";
+            + "var t=(es[i].textContent||'').trim().toLowerCase();if(t==='open app'||t==='open tiktok'||t==='get app')es[i].style.display='none';}"
+            // and its "Get the full app experience" box is answered "Not now"
+            + "var n=document.evaluate(\"//*[normalize-space(text())='Not now']\",document,null,9,null).singleNodeValue;if(n)n.click();},1000);})();";
 
     void injectYt(WebView v) {
         if (isTikTok(v.getUrl())) v.evaluateJavascript(TT_SCRIPT, null);
@@ -538,15 +540,28 @@ public class MainActivity extends Activity {
     void ytCommand(String cmd) {
         if (yt == null || ytBox.getVisibility() != View.VISIBLE) return;
         if (isTikTok(yt.getUrl()) && (cmd.equals("next") || cmd.equals("prev"))) {
-            // TikTok has no next/previous buttons: the feed is scrolled one video down or up
-            int dir = cmd.equals("next") ? 1 : -1;
-            yt.evaluateJavascript("(function(){var vs=document.querySelectorAll('video'),v=null;for(var i=0;i<vs.length;i++){if(!vs[i].paused){v=vs[i];break;}}"
-                    + "var el=v;while(el&&el!==document.body){var s=getComputedStyle(el);"
-                    + "if((s.overflowY==='auto'||s.overflowY==='scroll')&&el.scrollHeight>el.clientHeight+10)break;el=el.parentElement;}"
-                    + "if(!el||el===document.body)el=document.scrollingElement;el.scrollBy({top:" + dir + "*el.clientHeight,behavior:'smooth'});})()", null);
+            // TikTok has no next/previous buttons: a finger swipe up or down on the feed is played into the player
+            swipeYt(cmd.equals("next"));
             return;
         }
         yt.evaluateJavascript("window.__mmCmd&&window.__mmCmd(" + JSONObject.quote(cmd) + ")", null);
+    }
+
+    void swipeYt(boolean next) {
+        float x = yt.getWidth() / 2f, top = yt.getHeight() * 0.25f, bottom = yt.getHeight() * 0.75f;
+        float from = next ? bottom : top, to = next ? top : bottom;
+        long t0 = android.os.SystemClock.uptimeMillis();
+        int steps = 8;
+        yt.dispatchTouchEvent(android.view.MotionEvent.obtain(t0, t0, android.view.MotionEvent.ACTION_DOWN, x, from, 0));
+        for (int i = 1; i <= steps; i++) {
+            final int n = i;
+            ui.postDelayed(() -> {
+                float y = from + (to - from) * n / steps;
+                long t = android.os.SystemClock.uptimeMillis();
+                yt.dispatchTouchEvent(android.view.MotionEvent.obtain(t0, t, android.view.MotionEvent.ACTION_MOVE, x, y, 0));
+                if (n == steps) yt.dispatchTouchEvent(android.view.MotionEvent.obtain(t0, t, android.view.MotionEvent.ACTION_UP, x, to, 0));
+            }, i * 16L);
+        }
     }
 
     /** The YouTube page reports what it is playing. */
