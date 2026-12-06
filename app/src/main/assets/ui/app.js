@@ -681,12 +681,14 @@ document.querySelectorAll('.ql').forEach((b) => b.addEventListener('click', () =
   const q = b.dataset.q;
   if (q === 'spotify') native && native.open('spotify:');
   else if (q === 'youtube') native && native.openYouTube('https://m.youtube.com');
+  else if (q === 'tiktok') native && native.openYouTube('https://www.tiktok.com/foryou');
   else native && native.openYouTube('https://music.youtube.com');
 }));
 async function search(where) {
   const q = $('q').value.trim(); if (!q) return;
   $('q').value = ''; $('q').blur();
   if (where === 'spotify') spotifySearch(q);
+  else if (where === 'tiktok') native && native.openYouTube('https://www.tiktok.com/search?q=' + encodeURIComponent(q));
   else if (where === 'ytmusic') native && native.openYouTube('https://music.youtube.com/search?q=' + encodeURIComponent(q));
   else {
     // play the top result straight away, like on the PC

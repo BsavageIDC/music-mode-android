@@ -75,6 +75,8 @@ public class MainActivity extends Activity {
     WebView web;
     LinearLayout ytBox;
     WebView yt;
+    TextView ytTitle;
+    String ytUa;
     View fullView;
     WebChromeClient.CustomViewCallback fullCallback;
     AudioManager audio;
@@ -304,7 +306,7 @@ public class MainActivity extends Activity {
                 o.put("title", title);
                 o.put("artist", artist == null ? "" : artist);
                 o.put("art", lastArt);
-                o.put("source", isYt(c) ? "YOUTUBE" : source(pkg));
+                o.put("source", isYt(c) ? (yt != null && isTikTok(yt.getUrl()) ? "TIKTOK" : "YOUTUBE") : source(pkg));
                 o.put("app", pkg);
                 o.put("playing", playing);
                 o.put("pos", Math.max(0, pos) / 1000.0);
@@ -505,14 +507,45 @@ public class MainActivity extends Activity {
             + "else if(c.indexOf('seek:')===0&&v){v.currentTime=parseInt(c.substring(5),10)/1000;}"
             + "setTimeout(rep,300);};})();";
 
+    static final String DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+    static boolean isTikTok(String url) {
+        if (url == null) return false;
+        String h = Uri.parse(url).getHost();
+        return h != null && (h.endsWith("tiktok.com") || h.endsWith("tiktokv.com") || h.endsWith("tiktokcdn.com")
+                || h.endsWith("tiktokcdn-us.com") || h.endsWith("ttwstatic.com") || h.endsWith("byteoversea.com")
+                || h.endsWith("ibytedtos.com") || h.endsWith("ibyteimg.com") || h.endsWith("tiktokw.us"));
+    }
+
+    /** The Google, Facebook and Apple pages TikTok's log-in buttons lead to. */
+    static boolean isLogin(String h) {
+        return h != null && (h.equals("accounts.google.com") || h.endsWith(".facebook.com") || h.equals("facebook.com")
+                || h.equals("appleid.apple.com"));
+    }
+
+    /** Hides TikTok's "Open app" buttons, which only lead out of Music Mode. */
+    static final String TT_SCRIPT = "(function(){if(window.__mmTt)return;window.__mmTt=true;"
+            + "setInterval(function(){var es=document.querySelectorAll('a,button');for(var i=0;i<es.length;i++){"
+            + "var t=(es[i].textContent||'').trim().toLowerCase();if(t==='open app'||t==='open tiktok'||t==='get app')es[i].style.display='none';}},1000);})();";
+
     void injectYt(WebView v) {
-        v.evaluateJavascript(AD_SCRIPT, null);
+        if (isTikTok(v.getUrl())) v.evaluateJavascript(TT_SCRIPT, null);
+        else v.evaluateJavascript(AD_SCRIPT, null);
         v.evaluateJavascript(BG_SCRIPT, null);
     }
 
     /** "play", "pause", "next", "prev" or "seek:ms" for the YouTube player (from the lock screen or Music Mode's buttons). */
     void ytCommand(String cmd) {
         if (yt == null || ytBox.getVisibility() != View.VISIBLE) return;
+        if (isTikTok(yt.getUrl()) && (cmd.equals("next") || cmd.equals("prev"))) {
+            // TikTok has no next/previous buttons: the feed is scrolled one video down or up
+            int dir = cmd.equals("next") ? 1 : -1;
+            yt.evaluateJavascript("(function(){var vs=document.querySelectorAll('video'),v=null;for(var i=0;i<vs.length;i++){if(!vs[i].paused){v=vs[i];break;}}"
+                    + "var el=v;while(el&&el!==document.body){var s=getComputedStyle(el);"
+                    + "if((s.overflowY==='auto'||s.overflowY==='scroll')&&el.scrollHeight>el.clientHeight+10)break;el=el.parentElement;}"
+                    + "if(!el||el===document.body)el=document.scrollingElement;el.scrollBy({top:" + dir + "*el.clientHeight,behavior:'smooth'});})()", null);
+            return;
+        }
         yt.evaluateJavascript("window.__mmCmd&&window.__mmCmd(" + JSONObject.quote(cmd) + ")", null);
     }
 
@@ -544,6 +577,7 @@ public class MainActivity extends Activity {
         bar.setPadding(pad, pad, pad, pad);
         bar.addView(barButton("◀ BACK", "#00F0FF", v -> { if (yt.canGoBack()) yt.goBack(); else closeYt(); }));
         TextView t = new TextView(this);
+        ytTitle = t;
         t.setText("// YOUTUBE // NO_ADS");
         t.setTextColor(Color.parseColor("#FCEE0A"));
         t.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
@@ -563,6 +597,7 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setAllowFileAccess(false);
+        ytUa = s.getUserAgentString();
         yt.addJavascriptInterface(new YtBridge(), "MMYT");
         // keep the player's process at full priority when Music Mode is in the background or the screen is off
         yt.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
@@ -576,6 +611,10 @@ public class MainActivity extends Activity {
             }
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
                 String host = r.getUrl().getHost();
+                if (isTikTok(v.getUrl()) || isTikTok(r.getUrl().toString()) || (v.getUrl() != null && isLogin(Uri.parse(v.getUrl()).getHost()))) {
+                    // stay in Music Mode: from TikTok only TikTok pages and its log-in pages open; "open the app" links go nowhere
+                    return !isTikTok(r.getUrl().toString()) && !isLogin(host);
+                }
                 if (host != null && (host.endsWith("youtube.com") || host.endsWith("youtu.be") || host.endsWith("google.com")
                         || host.endsWith("gstatic.com") || host.endsWith("googleusercontent.com"))) return false;
                 openExternal(r.getUrl().toString());
@@ -654,6 +693,13 @@ public class MainActivity extends Activity {
 
     void openYt(String url) {
         if (LocalPlayerService.instance != null) LocalPlayerService.instance.pauseIfPlaying();
+        boolean tt = isTikTok(url);
+        ytTitle.setText(tt ? "// TIKTOK // PLAY_HERE" : "// YOUTUBE // NO_ADS");
+        // TikTok search needs a login; its computer site asks for one clearly, while its phone site just hangs
+        boolean desk = tt && url.contains("/search");
+        yt.getSettings().setUserAgentString(desk ? DESKTOP_UA : ytUa);
+        yt.getSettings().setUseWideViewPort(desk);
+        yt.getSettings().setLoadWithOverviewMode(desk);
         ytBox.setVisibility(View.VISIBLE);
         yt.onResume();
         yt.loadUrl(url);

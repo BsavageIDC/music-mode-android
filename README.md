@@ -8,7 +8,7 @@
 
 **[⬇ Download the latest Music Mode for Android (APK)](../../releases/latest)**
 
-> **Status: 1.3.3.** Tested on a Samsung Galaxy S20+ (Android 13). Needs Android 8.0 or newer. If something doesn't work on your phone, please [open an issue](../../issues).
+> **Status: 1.4.0.** Tested on a Samsung Galaxy S20+ (Android 13). Needs Android 8.0 or newer. If something doesn't work on your phone, please [open an issue](../../issues).
 
 ---
 
@@ -19,12 +19,13 @@
 - **YouTube and YouTube Music, ad-free, with the screen off.** Videos play in a built-in player with ads blocked, and keep playing when you lock your phone or switch apps, with play/pause/next on the lock screen. Songs you play there show up in the YOUTUBE tab so they're one tap away.
 - **Spotify, without leaving Music Mode.** Link your account to browse **your playlists and Liked Songs**, and search Spotify right in Music Mode: tap a song and it plays on your phone through Spotify in the background, with no switch to the Spotify app (Spotify starts itself if it was closed). Each playlist has **PLAY ALL** (in order) and **SHUFFLE** (random song, shuffle on). Needs Spotify Premium.
 - **OFFLINE button.** Shows your saved Spotify library (it's kept on the phone) and plays your **downloaded songs**. Search looks through your saved songs. If the phone has any internet, only the tiny play command is sent, so songs still start in the background. With no internet at all, Spotify only lets other apps switch between songs it already has queued (needs *notification access*, NOW_PLAYING): start a playlist in Spotify once, and its songs switch from Music Mode after that.
+- **TIKTOK.** Watch your For You feed inside Music Mode, with no app switching. It keeps playing with the screen off and can be paused from the lock screen. TikTok only lets logged-in users search, so the TIKTOK search option asks you to log in once (phone, email or username is the most reliable); Music Mode remembers it.
 - **Search bar.** Type a song, artist or video and pick SPOTIFY, YOUTUBE or YT MUSIC.
 - **Floating music button.** Turn on **FLOAT BTN** and a small neon button stays on top of your other apps and games. Tap it to jump back to Music Mode, drag it anywhere.
 
 ## Install
 
-1. On your phone, download **`Music-Mode-Android-1.3.3.apk`** from the [Releases](../../releases/latest) page.
+1. On your phone, download **`Music-Mode-Android-1.4.0.apk`** from the [Releases](../../releases/latest) page.
 2. Open it. Android will ask you to allow installing apps from your browser or Files app: allow it, then tap **Install**.
 3. Open **Music Mode** from your app list.
 
