@@ -523,12 +523,19 @@ public class MainActivity extends Activity {
                 || h.equals("appleid.apple.com"));
     }
 
-    /** Hides TikTok's "Open app" buttons, which only lead out of Music Mode, and closes its "get the app" box. */
+    /** Hides TikTok's "Open app" buttons, which only lead out of Music Mode, and makes its computer feed swipeable. */
     static final String TT_SCRIPT = "(function(){if(window.__mmTt)return;window.__mmTt=true;"
             + "setInterval(function(){var es=document.querySelectorAll('a,button');for(var i=0;i<es.length;i++){"
             + "var t=(es[i].textContent||'').trim().toLowerCase();if(t==='open app'||t==='open tiktok'||t==='get app')es[i].style.display='none';}"
-            // and its "Get the full app experience" box is answered "Not now"
-            + "var n=document.evaluate(\"//*[normalize-space(text())='Not now']\",document,null,9,null).singleNodeValue;if(n)n.click();},1000);})();";
+            // the computer site is laid out 500 wide: shrink it to fit the phone's screen
+            + "var vp=document.querySelector('meta[name=viewport]');if(vp&&vp.content!=='width=500')vp.setAttribute('content','width=500');},500);"
+            // the computer feed moves with its own next/previous buttons, which a swipe up or down now presses
+            + "window.__mmTtGo=function(next){var b=document.querySelector(next?'[data-e2e=feed-navigation-next]':'[data-e2e=feed-navigation-prev]');if(b){b.click();return true;}return false;};"
+            + "var st=document.createElement('style');st.textContent='[class*=DivColumnListContainer]{touch-action:none}';document.documentElement.appendChild(st);"
+            + "var y0=null,x0=0;document.addEventListener('touchstart',function(e){var c=e.target.closest&&e.target.closest('[class*=DivColumnListContainer]');y0=c?e.touches[0].clientY:null;x0=e.touches[0].clientX;},{passive:true});"
+            + "document.addEventListener('touchend',function(e){if(y0===null)return;var t=e.changedTouches[0],dy=t.clientY-y0,dx=t.clientX-x0;y0=null;"
+            + "if(Math.abs(dy)>50&&Math.abs(dy)>Math.abs(dx))window.__mmTtGo(dy<0);},{passive:true});"
+            + "})();";
 
     void injectYt(WebView v) {
         if (isTikTok(v.getUrl())) v.evaluateJavascript(TT_SCRIPT, null);
@@ -540,8 +547,9 @@ public class MainActivity extends Activity {
     void ytCommand(String cmd) {
         if (yt == null || ytBox.getVisibility() != View.VISIBLE) return;
         if (isTikTok(yt.getUrl()) && (cmd.equals("next") || cmd.equals("prev"))) {
-            // TikTok has no next/previous buttons: a finger swipe up or down on the feed is played into the player
-            swipeYt(cmd.equals("next"));
+            // TikTok's computer feed has next/previous buttons; anywhere else a finger swipe is played into the player
+            boolean next = cmd.equals("next");
+            yt.evaluateJavascript("window.__mmTtGo&&window.__mmTtGo(" + next + ")", r -> { if (!"true".equals(r)) swipeYt(next); });
             return;
         }
         yt.evaluateJavascript("window.__mmCmd&&window.__mmCmd(" + JSONObject.quote(cmd) + ")", null);
@@ -613,6 +621,8 @@ public class MainActivity extends Activity {
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setAllowFileAccess(false);
         ytUa = s.getUserAgentString();
+        // TikTok's log-in sets its cookies from several of its own domains
+        android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(yt, true);
         yt.addJavascriptInterface(new YtBridge(), "MMYT");
         // keep the player's process at full priority when Music Mode is in the background or the screen is off
         yt.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
@@ -627,6 +637,14 @@ public class MainActivity extends Activity {
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
                 String host = r.getUrl().getHost();
                 if (isTikTok(v.getUrl()) || isTikTok(r.getUrl().toString()) || (v.getUrl() != null && isLogin(Uri.parse(v.getUrl()).getHost()))) {
+                    // "Use TikTok app" on TikTok's log-in page: the TikTok app confirms the log-in, then Music Mode is logged in
+                    String sch = r.getUrl().getScheme();
+                    String cur = v.getUrl();
+                    if (cur != null && cur.contains("/login") && r.hasGesture() && sch != null
+                            && (sch.equals("tiktok") || sch.startsWith("snssdk"))) {
+                        openExternal(r.getUrl().toString());
+                        return true;
+                    }
                     // stay in Music Mode: from TikTok only TikTok pages and its log-in pages open; "open the app" links go nowhere
                     return !isTikTok(r.getUrl().toString()) && !isLogin(host);
                 }
@@ -710,8 +728,9 @@ public class MainActivity extends Activity {
         if (LocalPlayerService.instance != null) LocalPlayerService.instance.pauseIfPlaying();
         boolean tt = isTikTok(url);
         ytTitle.setText(tt ? "// TIKTOK // PLAY_HERE" : "// YOUTUBE // NO_ADS");
-        // TikTok search needs a login; its computer site asks for one clearly, while its phone site just hangs
-        boolean desk = tt && url.contains("/search");
+        // TikTok's computer site: its phone site stops the For You feed after a couple of videos to push the app,
+        // and its search just hangs
+        boolean desk = tt;
         yt.getSettings().setUserAgentString(desk ? DESKTOP_UA : ytUa);
         yt.getSettings().setUseWideViewPort(desk);
         yt.getSettings().setLoadWithOverviewMode(desk);
